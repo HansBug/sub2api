@@ -295,13 +295,17 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		UserAgent: c.GetHeader("User-Agent"),
 		APIKeyID:  apiKey.ID,
 	}
-	sessionHash := h.gatewayService.GenerateSessionHash(parsedReq)
-
-	// [DEBUG-STICKY] 打印会话 hash 生成结果
-	reqLog.Info("sticky.session_hash_generated",
-		zap.String("session_hash", sessionHash),
-		zap.String("metadata_user_id_raw", parsedReq.MetadataUserID),
-	)
+	managedMessages := service.HasA6AccountRoute(c.Request.Context())
+	var sessionHash string
+	if !managedMessages {
+		// The stock Claude cache is group-wide. Registered groups keep buyer-
+		// scoped pins in the native scheduler, including Claude Code sessions.
+		sessionHash = h.gatewayService.GenerateSessionHash(parsedReq)
+		reqLog.Info("sticky.session_hash_generated",
+			zap.String("session_hash", sessionHash),
+			zap.String("metadata_user_id_raw", parsedReq.MetadataUserID),
+		)
+	}
 
 	// 获取平台：优先使用强制平台（/antigravity 路由），其次使用 composite 解析出的目标平台，否则使用分组平台
 	platform := ""
@@ -334,11 +338,32 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			ctx := service.WithPrefetchedStickySession(c.Request.Context(), sessionBoundAccountID, prefetchedGroupID, h.metadataBridgeEnabled())
 			c.Request = c.Request.WithContext(ctx)
 		}
-	} else {
+	} else if !managedMessages {
 		reqLog.Info("sticky.no_session_key", zap.String("session_hash", sessionHash))
 	}
 	// 判断是否真的绑定了粘性会话：有 sessionKey 且已经绑定到某个账号
 	hasBoundSession := sessionKey != "" && sessionBoundAccountID > 0
+
+	if managedMessages {
+		if failoverClientGone(c) {
+			return
+		}
+		ctx, err := h.gatewayService.WithA6MessagesScheduling(c.Request.Context(), apiKey.Group)
+		if errors.Is(err, service.ErrClaudeCodeOnly) {
+			h.handleStreamingAwareError(c, http.StatusForbidden, "permission_error", err.Error(), streamStarted)
+			return
+		}
+		if err != nil || h.openAIGatewayService == nil || platform != service.PlatformAnthropic {
+			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "The native Messages route is unavailable.", streamStarted)
+			return
+		}
+		ctx = service.WithA6ResponsesAttempt(ctx)
+		c.Request = c.Request.WithContext(ctx)
+		if status, err := h.openAIGatewayService.PrepareA6NativeRoute(ctx, c, reqModel, body, sessionKey); err != nil {
+			h.handleStreamingAwareError(c, status, "native_route_error", err.Error(), streamStarted)
+			return
+		}
+	}
 
 	if platform == service.PlatformGemini {
 		fs := NewFailoverState(h.maxAccountSwitchesGemini, hasBoundSession)
@@ -683,7 +708,19 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				zap.Bool("has_bound_session", hasBoundSession),
 				zap.Int("failed_account_count", len(fs.FailedAccountIDs)),
 			)
-			selection, err := h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			var selection *service.AccountSelectionResult
+			if managedMessages {
+				if failoverClientGone(c) {
+					return
+				}
+				selection, err = h.openAIGatewayService.SelectA6NativeMessagesAccount(c.Request.Context(), currentAPIKey.GroupID, reqModel)
+				if err != nil {
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "The selected native account is unavailable.", streamStarted)
+					return
+				}
+			} else {
+				selection, err = h.gatewayService.SelectAccountWithLoadAwareness(c.Request.Context(), currentAPIKey.GroupID, sessionKey, reqModel, fs.FailedAccountIDs, parsedReq.MetadataUserID, subject.UserID)
+			}
 			if err != nil {
 				if failoverClientGone(c) {
 					reqLog.Info("gateway.account_select_aborted_client_disconnected", zap.Error(err))
@@ -741,7 +778,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			)
 
 			// 检查请求拦截（预热请求、SUGGESTION MODE等）
-			if account.IsInterceptWarmupEnabled() {
+			if !managedMessages && account.IsInterceptWarmupEnabled() {
 				interceptType := detectInterceptType(body, reqModel, parsedReq.MaxTokens, isClaudeCodeClient)
 				if interceptType != InterceptTypeNone {
 					if selection.Acquired && selection.ReleaseFunc != nil {
@@ -816,6 +853,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					accountReleaseFunc()
 				}
 				reqLog.Debug("gateway.account_slot_profit_vetoed", zap.Int64("account_id", account.ID), zap.String("reason", reason))
+				if managedMessages {
+					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "The selected native account is unavailable.", streamStarted)
+					return
+				}
 				if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
 					reqLog.Warn("gateway.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
 					markOpsRoutingCapacityLimited(c)
@@ -828,7 +869,21 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				continue
 			}
 			account = latest
-			selection.Account = latest
+			if managedMessages {
+				var admitted bool
+				account, admitted = h.openAIGatewayService.RefreshA6AccountForForward(admissionCtx, account)
+				clientGone := failoverClientGone(c)
+				if !admitted || clientGone {
+					if accountReleaseFunc != nil {
+						accountReleaseFunc()
+					}
+					if !clientGone {
+						h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "The selected native account is unavailable.", streamStarted)
+					}
+					return
+				}
+			}
+			selection.Account = account
 			// 记录本请求注册过会话槽的账号（profit 准入后账号已定）
 			sessionSlotAccounts[account.ID] = account
 			// 等待路径保持既有 eager 绑定（无门时 helper 直接绑定）；调度器已
@@ -902,9 +957,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 			}
 			// Bedrock CC 兼容：清理 body 专有字段 + 过滤 anthropic-beta header，适用于所有转发路径
-			if err := attemptParsedReq.ReplaceBody(h.gatewayService.ApplyBedrockCCCompat(c, attemptParsedReq.Body.Bytes(), attemptParsedReq.Model, account, apiKey.GroupID)); err != nil {
-				h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
-				return
+			if !managedMessages {
+				if err := attemptParsedReq.ReplaceBody(h.gatewayService.ApplyBedrockCCCompat(c, attemptParsedReq.Body.Bytes(), attemptParsedReq.Model, account, apiKey.GroupID)); err != nil {
+					h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
+					return
+				}
 			}
 			attemptBody := attemptParsedReq.Body.Bytes()
 
@@ -933,6 +990,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				result, err = h.antigravityGatewayService.Forward(requestCtx, c, account, attemptBody, hasBoundSession)
 			} else {
 				result, err = h.gatewayService.Forward(requestCtx, c, account, attemptParsedReq)
+			}
+			if managedMessages {
+				service.ObserveA6NativeMessagesAuditUsage(requestCtx, result)
 			}
 
 			// 兜底释放串行锁（正常情况已通过回调提前释放）
@@ -976,7 +1036,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				quotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 				sessionID := service.ExtractClientSessionID(c)
 				channelUsageFields := clientRequestedUsageFields(c, channelMapping, reqModel, result.UpstreamModel)
-				h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+				submitUsage := h.submitUsageRecordTask
+				if managedMessages {
+					submitUsage = h.submitMandatoryUsageRecordTask
+				}
+				submitUsage(c.Request.Context(), func(ctx context.Context) {
 					if err := h.gatewayService.RecordUsage(ctx, &service.RecordUsageInput{
 						Result:             result,
 						QuotaPlatform:      quotaPlatform,
@@ -1072,6 +1136,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
 					if c.Writer.Size() != writerSizeBeforeForward {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
+						return
+					}
+					if managedMessages {
+						h.handleFailoverExhausted(c, failoverErr, account.Platform, streamStarted)
 						return
 					}
 					action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)

@@ -1,0 +1,47 @@
+name: A6 native gateway
+
+on:
+  pull_request:
+    paths: ['backend/**', 'frontend/**', 'tools/a6-*/**', '.github/workflows/a6-gateway.yml', 'Dockerfile']
+  push:
+    branches: ['a6-dispatch-v4']
+    paths: ['backend/**', 'frontend/**', 'tools/a6-*/**', '.github/workflows/a6-gateway.yml', 'Dockerfile']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: a6-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  protocol-contracts:
+    name: Three protocols and Responses session affinity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the gateway and embedded admin UI
+        run: |
+          docker build --build-arg VERSION=0.2.26 --build-arg COMMIT="$GITHUB_SHA" \
+            --build-arg GOPROXY=https://proxy.golang.org,direct --build-arg GOSUMDB=sum.golang.org \
+            -t sub2api:a6-ci .
+      - name: Pull the isolated fixtures' images
+        run: |
+          docker pull postgres@sha256:c961aa287d8698297cb26cdfadfbe9fd2cbaf77e53cfffe9636e8d8a1e4d842c
+          docker pull redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+          docker pull python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+      - name: Verify native protocol routing, accounting and affinity
+        run: |
+          tools/a6-protocols/run.sh candidate sub2api:a6-ci > "$RUNNER_TEMP/protocols.json"
+          tools/a6-affinity/run.sh compatible sub2api:a6-ci > "$RUNNER_TEMP/affinity.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: isolated-gateway-receipts
+          path: |
+            ${{ runner.temp }}/protocols.json
+            ${{ runner.temp }}/affinity.json
+          retention-days: 14

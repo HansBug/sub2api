@@ -66,4 +66,40 @@ describe('A6 allocation in the stock account name cell', () => {
       expect(a6SearchFilters(bad)).toBeNull()
     }
   })
+  it.each([
+    ['openai', 'responses'],
+    ['openai', 'chat_completions'],
+    ['anthropic', 'messages'],
+  ] as const)('shows native committed shares for %s / %s', (platform, protocol) => {
+    const row = { ...account, platform, extra: { a6_pool: { ...marker, protocol }, a6_dispatch: slot } }
+    const ch = channel({ protocol, enabled: true })
+    Object.assign(ch.features_config!.a6_dispatch!, { protocol })
+    expect(cell(row, ch).text()).toContain('渠道已提交')
+    expect(cell(row, ch).text()).toContain('8%')
+  })
+  it('shows the closed channel even when accounts retain their previously committed shares', () => {
+    const row = { ...account, extra: { a6_pool: { ...marker, protocol: 'responses' }, a6_dispatch: slot } }
+    const ch = channel({ protocol: 'responses', enabled: false, feasible: false, revision: 'closed-revision', members: {} })
+    Object.assign(ch.features_config!.a6_dispatch!, { protocol: 'responses' })
+    const text = cell(row, ch).text()
+    expect(text).toContain('已关闭')
+    expect(text).toContain('0%')
+    expect(text).not.toContain('8%')
+  })
+  it('keeps the applied share visible while the controller stages the next revision', () => {
+    const next = { ...slot, revision: '9876543210abcdef', share: .4 }
+    const row = { ...account, extra: { a6_pool: marker, a6_dispatch: next, a6_dispatch_previous: slot } }
+    const before = cell(row, channel()).text()
+    expect(before).toContain('渠道已提交')
+    expect(before).toContain('8%')
+    const after = cell(row, channel({ revision: next.revision, members: { '73': { ...marker, ...next } } })).text()
+    expect(after).toContain('渠道已提交')
+    expect(after).toContain('40%')
+  })
+  it('does not mark a channel with a different protocol as the applied purchase plan', () => {
+    const row = { ...account, extra: { a6_pool: { ...marker, protocol: 'chat_completions' }, a6_dispatch: slot } }
+    const ch = channel({ protocol: 'responses', enabled: true })
+    Object.assign(ch.features_config!.a6_dispatch!, { protocol: 'responses' })
+    expect(cell(row, ch).text()).not.toContain('渠道已提交')
+  })
 })

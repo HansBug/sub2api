@@ -78,17 +78,14 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	if c != nil {
 		c.Set("anthropic_passthrough", true)
 	}
-	// Pre-filter: strip empty text blocks (including nested in tool_result) to prevent upstream 400.
-	input.Body = StripEmptyTextBlocks(input.Body)
-	// Pre-filter: strip web-search history blocks the upstream cannot accept
-	// (emulation-synthesized ones always; genuine ones additionally for
-	// passback-required third-party upstreams such as GLM/Kimi/DeepSeek,
-	// which reject server_tool_use with 400). input.RequestModel 已是映射后的模型 ID。
-	input.Body = FilterWebSearchHistoryBlocks(input.Body, input.RequestModel)
-	if input.Parsed != nil {
-		// 透传分支也会改写实际 wire body，成功 usage hash 依赖这里同步当前 body。
-		if err := input.Parsed.ReplaceBody(input.Body); err != nil {
-			return nil, err
+	managed := HasA6AccountRoute(ctx)
+	if !managed {
+		input.Body = StripEmptyTextBlocks(input.Body)
+		input.Body = FilterWebSearchHistoryBlocks(input.Body, input.RequestModel)
+		if input.Parsed != nil {
+			if err := input.Parsed.ReplaceBody(input.Body); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -109,6 +106,15 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			input.Body = input.Parsed.Body.Bytes()
 		}
 
+		if managed {
+			var blocked *http.Response
+			upstreamReq, blocked = guardA6ResponsesTransport(upstreamReq, account)
+			if blocked != nil {
+				_ = blocked.Body.Close()
+				return nil, errA6Plan
+			}
+			observeA6NativeAuditTransport(upstreamReq.Context())
+		}
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 		if err != nil {
 			if resp != nil && resp.Body != nil {
@@ -121,7 +127,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		}
 
 		// 透传分支禁止 400 请求体降级重试（该重试会改写请求体）
-		if resp.StatusCode >= 400 && resp.StatusCode != 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
+		if !managed && resp.StatusCode >= 400 && resp.StatusCode != 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
 			if attempt < maxRetryAttempts {
 				elapsed := time.Since(retryStart)
 				if elapsed >= maxRetryElapsed {
@@ -175,6 +181,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	if managed && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return nil, &UpstreamFailoverError{StatusCode: http.StatusBadGateway}
+	}
 	if resp.StatusCode >= 400 && s.shouldRetryUpstreamError(account, resp.StatusCode) {
 		if s.shouldFailoverUpstreamError(resp.StatusCode) {
 			respBody, _ := s.readUpstreamErrorBody(resp)
@@ -299,7 +308,6 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	body []byte,
 	token string,
 ) (*http.Request, []byte, error) {
-	body = stripDeferredToolCacheControl(body)
 	targetURL := claudeAPIURL
 	baseURL := getAnthropicGatewayBaseURL(account)
 	if baseURL != "" {
@@ -307,8 +315,20 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 		if err != nil {
 			return nil, nil, err
 		}
+		if HasA6AccountRoute(ctx) {
+			// A6's native Messages API uses the bare /v1/messages endpoint and
+			// accepts the selected listing key in the Anthropic and A6 auth headers.
+			req, err := newAnthropicPassthroughRequest(ctx, c, account, body, token, baseURL, validatedURL+"/v1/messages")
+			if err != nil {
+				return nil, nil, err
+			}
+			req.Header.Set("X-Api-Key", token)
+			req.Header.Set("Authorization", "Bearer "+token)
+			return req, body, nil
+		}
 		targetURL = buildAnthropicMessagesURL(validatedURL)
 	}
+	body = stripDeferredToolCacheControl(body)
 
 	// 能力维度 body sanitize：透传路径上 anthropic-beta header 原样透传客户端值，
 	// 依此决定是否保留 body 中的 context_management。避免“客户端 body 带字段但
@@ -329,11 +349,19 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 	// base 取值同源，详见 helper 注释。
 	body = clampOllamaCloudAnthropicMessagesMaxTokens(account, baseURL, body)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	req, err := newAnthropicPassthroughRequest(ctx, c, account, body, token, baseURL, targetURL)
 	if err != nil {
 		return nil, nil, err
 	}
+	filterSonnet55ToolsetBetaHeader(req.Header, body, gjson.GetBytes(body, "model").String())
+	return req, body, nil
+}
 
+func newAnthropicPassthroughRequest(ctx context.Context, c *gin.Context, account *Account, body []byte, token, baseURL, targetURL string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
 	if c != nil && c.Request != nil {
 		for key, values := range c.Request.Header {
 			lowerKey := strings.ToLower(strings.TrimSpace(key))
@@ -365,9 +393,7 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 
 	// 账号级请求头覆写（最终生效，覆盖上面所有来源的同名头）
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
-	filterSonnet55ToolsetBetaHeader(req.Header, body, gjson.GetBytes(body, "model").String())
-
-	return req, body, nil
+	return req, nil
 }
 
 func (s *GatewayService) handleStreamingResponseAnthropicAPIKeyPassthrough(

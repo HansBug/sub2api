@@ -154,7 +154,16 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	beginUpstreamResponseModelObservation(c)
 
 	// Web Search 模拟：纯 web_search 请求时，直接调用搜索 API 构造响应
-	if account != nil && s.shouldEmulateWebSearch(ctx, account, parsed.GroupID, parsed.Body.Bytes()) {
+	if route := a6RouteFromContext(ctx); route != nil {
+		// A managed Messages request can only reach the plan's exact account and model.
+		// Check before any emulation, alternate upstream, or account-level model mapping.
+		if route.protocol != A6ProtocolMessages || !route.matches(account) || parsed.Model != route.model ||
+			gjson.GetBytes(parsed.Body.Bytes(), "model").String() != route.model {
+			return nil, errA6Plan
+		}
+	} else if isA6RegisteredAccount(account) {
+		return nil, errA6Plan
+	} else if account != nil && s.shouldEmulateWebSearch(ctx, account, parsed.GroupID, parsed.Body.Bytes()) {
 		return s.handleWebSearchEmulation(ctx, c, account, parsed)
 	}
 

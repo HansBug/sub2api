@@ -46,7 +46,7 @@ if [[ -z "$FIXTURE_DNS" && "$mode" != stock ]]; then
         FIXTURE_DNS=$(python3 - "$fork_source/backend/internal/service/a6_account_route.go" <<'PY'
 import pathlib, re, sys
 source = pathlib.Path(sys.argv[1]).read_text()
-found = re.search(r'GetOpenAIBaseURL\(\)\s*==\s*"https://([A-Za-z0-9.-]+)/v1"', source)
+found = re.search(r'(?:GetOpenAIBaseURL\(\)|Credentials\["base_url"\])\s*==\s*"https://([A-Za-z0-9.-]+)/v1"', source)
 print(found[1] if found else "")
 PY
         )

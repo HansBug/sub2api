@@ -1,0 +1,34 @@
+services:
+  db:
+    extends:
+      file: ../a6-affinity/compose.yaml
+      service: db
+  cache:
+    extends:
+      file: ../a6-affinity/compose.yaml
+      service: cache
+  supplier:
+    image: python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+    command: [python, -B, /fixture/supplier.py]
+    environment:
+      FIXTURE_SECRET: ${FIXTURE_SECRET:?}
+    volumes:
+      - .:/fixture:ro
+      - ${FIXTURE_TMP:?}/tls:/tls:ro
+    networks:
+      default:
+        aliases: ['${FIXTURE_DNS:?}']
+  gateway:
+    extends:
+      file: ../a6-affinity/compose.yaml
+      service: gateway
+    environment:
+      A6_NATIVE_AUDIT_DIR: /app/data/protocol-test-audit
+    healthcheck:
+      test: [CMD, curl, -fsS, http://localhost:8080/health]
+      interval: 2s
+      timeout: 3s
+      retries: 100
+networks:
+  default:
+    internal: true

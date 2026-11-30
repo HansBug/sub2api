@@ -14,7 +14,7 @@ import (
 	"github.com/dgraph-io/ristretto"
 )
 
-const apiKeyAuthSnapshotVersion = 28 // v28: group force_openai_ultrafast (OpenAI gateway reads it from ctx)
+const apiKeyAuthSnapshotVersion = 29 // v29 carries the managed-group marker and API-key account eligibility
 
 type apiKeyAuthCacheConfig struct {
 	l1Size        int
@@ -382,6 +382,9 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		snapshot.Group = &APIKeyAuthGroupSnapshot{
 			ID:                              apiKey.Group.ID,
 			Name:                            apiKey.Group.Name,
+			A6Procurement:                   apiKey.Group.Description == A6ProcurementGroupMarker,
+			CreatedAt:                       apiKey.Group.CreatedAt,
+			RequireOAuthOnly:                apiKey.Group.RequireOAuthOnly,
 			Platform:                        apiKey.Group.Platform,
 			IsExclusive:                     apiKey.Group.IsExclusive,
 			Status:                          apiKey.Group.Status,
@@ -487,6 +490,8 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		apiKey.Group = &Group{
 			ID:                              snapshot.Group.ID,
 			Name:                            snapshot.Group.Name,
+			CreatedAt:                       snapshot.Group.CreatedAt,
+			RequireOAuthOnly:                snapshot.Group.RequireOAuthOnly,
 			Platform:                        snapshot.Group.Platform,
 			IsExclusive:                     snapshot.Group.IsExclusive,
 			Status:                          snapshot.Group.Status,
@@ -545,6 +550,9 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ProfitMinMargin:                 snapshot.Group.ProfitMinMargin,
 			ProfitSafetyBuffer:              snapshot.Group.ProfitSafetyBuffer,
 			RequirePrivacySet:               snapshot.Group.RequirePrivacySet,
+		}
+		if snapshot.Group.A6Procurement {
+			apiKey.Group.Description = A6ProcurementGroupMarker
 		}
 	}
 	s.compileAPIKeyIPRules(apiKey)

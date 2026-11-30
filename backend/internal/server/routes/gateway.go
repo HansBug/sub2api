@@ -58,7 +58,7 @@ func RegisterGatewayRoutes(
 
 	// 分组级模型白名单准入：在 apiKeyAuth 之后、compositeTarget 之前，
 	// 保证校验发生在合成路由改写与调度之前，且只看客户端书写的模型名。
-	groupModelAllowlist := middleware.A6NativeGroupAdmission(middleware.GroupModelAllowlist())
+	groupModelAllowlist := middleware.A6NativeGroupAdmission(middleware.GroupModelAllowlist(), h.Gateway.A6NativeRegistration)
 
 	// 请求体字段歧义拒绝：同名字段重复且取值不一致（如两个不同的 model）时，
 	// 计费读到的值和实际转发的值会分叉。对所有分组生效，紧跟在白名单准入之后、
@@ -197,7 +197,6 @@ func RegisterGatewayRoutes(
 
 	// API网关（Claude API兼容）
 	gateway := r.Group("/v1")
-	gateway.Use(middleware.A6NativeAudit())
 	gateway.Use(groupBodyLimit)
 	gateway.Use(clientRequestID)
 	gateway.Use(opsErrorLogger)
@@ -205,6 +204,14 @@ func RegisterGatewayRoutes(
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
 	gateway.Use(groupModelAllowlist)
+	nativeAudit := middleware.A6NativeAudit()
+	gateway.Use(func(c *gin.Context) {
+		if service.HasA6AccountRoute(c.Request.Context()) {
+			nativeAudit(c)
+			return
+		}
+		c.Next()
+	})
 	gateway.Use(rejectConflictingFields)
 	gateway.Use(compositeTarget)
 	gateway.Use(requireGroupAnthropic)

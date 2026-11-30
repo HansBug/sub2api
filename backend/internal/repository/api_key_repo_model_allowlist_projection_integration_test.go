@@ -17,7 +17,7 @@ func TestGetByKeyForAuthCarriesGroupModelAllowlist(t *testing.T) {
 	suffix := time.Now().UnixNano()
 	group := mustCreateGroup(t, integrationEntClient, &service.Group{
 		Name: fmt.Sprintf("model-allowlist-proj-group-%d", suffix), Platform: service.PlatformOpenAI,
-		RateMultiplier: 1,
+		RateMultiplier: 1, Description: service.A6ProcurementGroupMarker, RequireOAuthOnly: true,
 		ModelAllowlist: service.GroupModelAllowlist{
 			Enabled: true,
 			Models:  []string{"gpt-5.4", "gpt-5.5-*"},
@@ -45,6 +45,9 @@ func TestGetByKeyForAuthCarriesGroupModelAllowlist(t *testing.T) {
 	got, err := apiKeyRepo.GetByKeyForAuth(ctx, keyValue)
 	require.NoError(t, err)
 	require.NotNil(t, got.Group)
+	require.Equal(t, service.A6ProcurementGroupMarker, got.Group.Description)
+	require.False(t, got.Group.CreatedAt.IsZero())
+	require.True(t, got.Group.RequireOAuthOnly)
 	require.True(t, got.Group.ModelAllowlist.Enabled, "model_allowlist 必须进入认证投影（投影漏列会让分组级准入静默失效）")
 	require.Equal(t, []string{"gpt-5.4", "gpt-5.5-*"}, got.Group.ModelAllowlist.Models)
 }

@@ -5,7 +5,7 @@ import (
 	"strconv"
 )
 
-// Decode only the Responses envelope. Large generated strings and output arrays
+// Project only terminal, timing and usage fields from the native protocol envelopes. Large generated strings and output arrays
 // are consumed in place, including when Gin splits them across writes. No output,
 // tool arguments, IDs, or error messages are retained in the trace.
 type a6AuditUsage struct {
@@ -18,6 +18,7 @@ type a6AuditUsage struct {
 type a6WireFields struct {
 	event, object, status, responseStatus                     string
 	response, responseID, id, delta, failure, responseFailure bool
+	chatFinish, contentDelta, messageStop, messageID          bool
 	a6AuditUsage
 }
 
@@ -29,6 +30,13 @@ const (
 	a6Response
 	a6Usage
 	a6InputDetails
+	a6Message
+	a6Choices
+	a6Choice
+	a6Delta
+	a6ToolCalls
+	a6Tool
+	a6Function
 )
 
 type a6JSONState uint8
@@ -110,10 +118,28 @@ func (p *a6WireJSON) container(ch byte) {
 		case scope == a6Root && key == "response":
 			child = a6Response
 			p.response = true
-		case (scope == a6Root || scope == a6Response) && key == "usage":
+		case scope == a6Root && key == "message":
+			child = a6Message
+		case scope == a6Choices:
+			child = a6Choice
+		case (scope == a6Choice || scope == a6Root) && key == "delta":
+			child = a6Delta
+		case scope == a6ToolCalls:
+			child = a6Tool
+		case scope == a6Tool && key == "function" || scope == a6Delta && key == "function_call":
+			child = a6Function
+		case (scope == a6Root || scope == a6Response || scope == a6Message) && key == "usage":
 			child = a6Usage
 		case scope == a6Usage && (key == "input_tokens_details" || key == "prompt_tokens_details"):
 			child = a6InputDetails
+		}
+	}
+	if ch == '[' {
+		switch {
+		case scope == a6Root && key == "choices":
+			child = a6Choices
+		case scope == a6Delta && key == "tool_calls":
+			child = a6ToolCalls
 		}
 	}
 	// Match encoding/json's maximum nesting depth.
@@ -184,7 +210,28 @@ func (p *a6WireJSON) endString() {
 			p.id = p.nonempty
 		case "delta":
 			p.delta = p.nonempty
+		case "stop_reason":
+			p.messageStop = p.nonempty
 		}
+	case a6Choice:
+		if p.field == "finish_reason" && p.nonempty {
+			p.chatFinish = true
+		}
+	case a6Delta:
+		switch p.field {
+		case "content", "text", "thinking", "partial_json", "reasoning_content", "refusal":
+			p.contentDelta = p.contentDelta || p.nonempty
+		}
+	case a6Function:
+		if p.field == "arguments" && p.nonempty {
+			p.contentDelta = true
+		}
+
+	case a6Message:
+		if p.field == "id" {
+			p.messageID = p.nonempty
+		}
+
 	case a6Response:
 		if p.field == "id" {
 			p.responseID = p.nonempty
@@ -326,6 +373,7 @@ func (p *a6WireJSON) feed(ch byte) {
 // SSE dispatches complete events only on blank lines. Keep the optional event
 // name and the JSON projection across arbitrary Write/WriteString boundaries.
 type a6WireSSE struct {
+	doneBytes                                   int
 	doc                                         a6WireJSON
 	line                                        [5]byte
 	used                                        int
@@ -344,12 +392,16 @@ func (s *a6WireSSE) feed(ch byte, emit func(string, *a6WireFields)) {
 	if ch == '\n' || ch == '\r' {
 		s.skipLF = ch == '\r'
 		if s.used == 0 && !s.colon {
-			if s.hasData && !s.badEvent && s.doc.valid() {
-				emit(string(s.event), &s.doc.a6WireFields)
+			if s.hasData && !s.badEvent {
+				if s.doc.valid() {
+					emit(string(s.event), &s.doc.a6WireFields)
+				} else if s.doneBytes == len("[DONE]") {
+					emit("[DONE]", nil)
+				}
 			}
 			s.doc.reset()
 			s.event = s.event[:0]
-			s.hasData, s.badEvent = false, false
+			s.hasData, s.badEvent, s.doneBytes = false, false, 0
 		}
 		s.used, s.field, s.colon, s.skipSpace = 0, 0, false, false
 		return
@@ -369,7 +421,7 @@ func (s *a6WireSSE) feed(ch byte, emit func(string, *a6WireFields)) {
 		case s.used == 4 && string(s.line[:4]) == "data":
 			s.field = 'd'
 			if s.hasData {
-				s.doc.feed('\n')
+				s.dataByte('\n')
 			}
 			s.hasData = true
 		case s.used == 5 && string(s.line[:5]) == "event":
@@ -386,7 +438,7 @@ func (s *a6WireSSE) feed(ch byte, emit func(string, *a6WireFields)) {
 	}
 	switch s.field {
 	case 'd':
-		s.doc.feed(ch)
+		s.dataByte(ch)
 	case 'e':
 		if len(s.event) < 96 {
 			s.event = append(s.event, ch)
@@ -394,4 +446,15 @@ func (s *a6WireSSE) feed(ch byte, emit func(string, *a6WireFields)) {
 			s.badEvent = true
 		}
 	}
+}
+
+// Match the Chat terminal without buffering a supplier response or any content.
+func (s *a6WireSSE) dataByte(ch byte) {
+	const done = "[DONE]"
+	if s.doneBytes >= 0 && s.doneBytes < len(done) && ch == done[s.doneBytes] {
+		s.doneBytes++
+	} else {
+		s.doneBytes = -1
+	}
+	s.doc.feed(ch)
 }

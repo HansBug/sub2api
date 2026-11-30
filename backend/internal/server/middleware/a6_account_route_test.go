@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"context"
+	"errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -28,7 +30,9 @@ func TestA6NativeNoExternalRouteHints(t *testing.T) {
 		c.Set(string(ContextKeyAPIKey), key)
 		c.Next()
 	})
-	r.Use(A6NativeGroupAdmission(func(c *gin.Context) { c.Next() }))
+	r.Use(A6NativeGroupAdmission(func(c *gin.Context) { c.Next() }, func(_ context.Context, _ *service.Group, legacyChannel int64, _ bool) (service.A6NativeRegistration, error) {
+		return service.A6NativeRegistration{ChannelID: legacyChannel, Protocol: "responses", Enabled: true}, nil
+	}))
 	r.POST("/v1/responses", func(c *gin.Context) {
 		if service.HasA6AccountRoute(c.Request.Context()) {
 			c.Status(202)
@@ -56,4 +60,53 @@ func TestA6NativeNoExternalRouteHints(t *testing.T) {
 	require.Equal(t, 200, list.Code)
 	require.Contains(t, list.Body.String(), "gpt-6.2-astra")
 	require.Empty(t, list.Header().Get("X-A6-Authenticated-Group"))
+}
+
+func TestA6RegisteredGroupCannotFallThroughWhenChannelIsClosedOrMissing(t *testing.T) {
+	g := service.Group{ID: 77, Description: "a6-procurement:v1", Platform: service.PlatformAnthropic, IsExclusive: true, Status: service.StatusActive, ModelAllowlist: service.GroupModelAllowlist{Enabled: true, Models: []string{"Company-Reasoner.Beta"}}}
+	available := true
+	var unavailable error
+	calls := 0
+	r := gin.New()
+	r.Use(A6NativeIngress(&redis.Client{}), func(c *gin.Context) {
+		c.Set(string(ContextKeyAPIKey), &service.APIKey{ID: 10, UserID: 20, GroupID: &g.ID, Group: &g})
+		c.Next()
+	})
+	r.Use(A6NativeGroupAdmission(func(c *gin.Context) { c.Next() }, func(ctx context.Context, group *service.Group, legacy int64, listing bool) (service.A6NativeRegistration, error) {
+		calls++
+		return service.A6NativeRegistration{ChannelID: 51, Protocol: "messages", Enabled: available}, unavailable
+	}))
+	end := func(c *gin.Context) {
+		if service.HasA6AccountRoute(c.Request.Context()) {
+			c.Status(202)
+		} else {
+			c.Status(204)
+		}
+	}
+	r.POST("/v1/messages", end)
+	r.POST("/v1/chat/completions", end)
+	r.GET("/v1/models", end)
+	request := func(method, path string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+		return w
+	}
+	require.Equal(t, 202, request("POST", "/v1/messages").Code)
+	require.Equal(t, 404, request("POST", "/v1/chat/completions").Code)
+	require.Equal(t, 404, request("POST", "/v1/messages?beta=true").Code)
+	list := request("GET", "/v1/models")
+	require.Equal(t, 200, list.Code)
+	require.Contains(t, list.Body.String(), "Company-Reasoner.Beta")
+	require.Contains(t, list.Body.String(), "anthropic")
+	available = false
+	require.Equal(t, 503, request("POST", "/v1/messages").Code)
+	list = request("GET", "/v1/models")
+	require.Equal(t, 200, list.Code)
+	require.NotContains(t, list.Body.String(), "Company-Reasoner.Beta")
+	unavailable = errors.New("fixture missing channel")
+	require.Equal(t, 503, request("POST", "/v1/messages").Code)
+	before := calls
+	g.Description = "ordinary customer group"
+	require.Equal(t, 204, request("POST", "/v1/messages").Code)
+	require.Equal(t, before, calls)
 }

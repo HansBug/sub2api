@@ -48,6 +48,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	if !h.ensureResponsesDependencies(c, reqLog) {
 		return
 	}
+	managed := service.HasA6AccountRoute(c.Request.Context())
+	if managed {
+		c.Request = c.Request.WithContext(service.WithA6ResponsesAttempt(c.Request.Context()))
+	}
 
 	body, err := readLenientJSONRequestBodyWithPrealloc(c.Request, h.cfg)
 	if err != nil {
@@ -72,6 +76,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	modelResult := gjson.GetBytes(body, "model")
 	if !modelResult.Exists() || modelResult.Type != gjson.String || modelResult.String() == "" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
+		return
+	}
+	if managed && !gjson.GetBytes(body, "messages").IsArray() {
+		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "messages must be an array")
 		return
 	}
 	reqModel := modelResult.String()
@@ -172,6 +180,12 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	// 分组利润控制：chat completions 文本入口请求级装门并固定 pricingAt。
 	ccPricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	c.Request = c.Request.WithContext(ccPricingCtx)
+	if managed {
+		if status, err := h.gatewayService.PrepareA6NativeRoute(ccPricingCtx, c, reqModel, body, sessionHash); err != nil {
+			h.handleStreamingAwareError(c, status, "native_route_error", err.Error(), streamStarted)
+			return
+		}
+	}
 
 	for {
 		if failoverClientGone(c) {
@@ -244,6 +258,17 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		if slotResult != openAISlotAcquireOK {
 			return
 		}
+		if managed {
+			var admitted bool
+			account, admitted = h.gatewayService.RefreshA6AccountForForward(c.Request.Context(), account)
+			if !admitted {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "The selected native account is unavailable.", streamStarted)
+				return
+			}
+		}
 
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		forwardStart := time.Now()
@@ -261,6 +286,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}()
 			return h.gatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, promptCacheKey, "")
 		}()
+		if managed {
+			service.ObserveA6NativeAuditUsage(c.Request.Context(), result)
+		}
 		var cyberBlockBodyChat []byte
 		if service.GetOpsCyberPolicy(c) != nil {
 			cyberBlockBodyChat = body
@@ -346,7 +374,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
 					}
-					if !failoverErr.ShouldRetryNextAccount() {
+					if managed || !failoverErr.ShouldRetryNextAccount() {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}

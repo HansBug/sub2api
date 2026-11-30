@@ -36,3 +36,15 @@ func ObserveA6NativeAuditUsage(ctx context.Context, result *OpenAIForwardResult)
 		state.Disconnected = result.ClientDisconnect
 	}
 }
+
+// ObserveA6NativeMessagesAuditUsage retains metering even when the client disconnects while the native upstream is still producing usage.
+func ObserveA6NativeMessagesAuditUsage(ctx context.Context, result *ForwardResult) {
+	if result == nil {
+		return
+	}
+	if state, _ := ctx.Value(a6AuditTransportKey{}).(*A6NativeAuditState); state != nil {
+		state.Usage = OpenAIUsage{InputTokens: result.Usage.InputTokens, OutputTokens: result.Usage.OutputTokens,
+			CacheCreationInputTokens: result.Usage.CacheCreationInputTokens, CacheReadInputTokens: result.Usage.CacheReadInputTokens}
+		state.Disconnected = result.ClientDisconnect
+	}
+}

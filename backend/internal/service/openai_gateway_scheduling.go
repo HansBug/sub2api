@@ -401,6 +401,9 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 			return "account_model_not_owned"
 		}
 	}
+	if !a6AccountPermittedInScope(ctx, account, requestedModel) {
+		return "native_group_mismatch"
+	}
 	if account.Platform != platform || !account.IsOpenAICompatible() {
 		return "platform_mismatch"
 	}

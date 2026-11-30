@@ -1,6 +1,7 @@
 export default {
     accounts: {
       a6Allocation: {
+        closed: '下游已关闭',
         draining: '仅续接已有会话', retained: '沿用已提交方案',
         nominal: '常态首派', configured: '配置份额', primary: '主用', standby: '备用',
         pending: '待首次提交', excluded: '本期未选', halted: '暂停首派', unknown: '待配置',

@@ -10,8 +10,8 @@ import (
 
 type a6ResponsesAttemptKey struct{}
 
-// WithA6ResponsesAttempt scopes the single supplier POST to this inbound HTTP Responses call.
-// Only an OpenAI API-key account with matching A6 pool and dispatch metadata consumes it.
+// WithA6ResponsesAttempt bounds each managed inbound request to one supplier POST.
+// Its name is retained for the original single-group Responses integration.
 func WithA6ResponsesAttempt(ctx context.Context) context.Context {
 	return context.WithValue(ctx, a6ResponsesAttemptKey{}, new(atomic.Bool))
 }
@@ -31,6 +31,17 @@ func isA6DispatchAccount(account *Account) bool {
 	return model != "" && dispatch["model"] == model
 }
 
+// Registered credentials can only leave under an authenticated native plan,
+// including when an operator accidentally attaches the account to a stock group.
+func isA6RegisteredAccount(account *Account) bool {
+	if account == nil {
+		return false
+	}
+	pool, _ := account.Extra["a6_pool"].(map[string]any)
+	_, registered := pool["protocol"]
+	return registered
+}
+
 func guardA6ResponsesTransport(req *http.Request, account *Account) (*http.Request, *http.Response) {
 	ctx := req.Context()
 	spent, _ := ctx.Value(a6ResponsesAttemptKey{}).(*atomic.Bool)
@@ -39,12 +50,14 @@ func guardA6ResponsesTransport(req *http.Request, account *Account) (*http.Reque
 		// Even the first transport attempt must match the account and exact endpoint. Reject a
 		// lost single-send guard or a changed route before any credential reaches another server.
 		if spent == nil || !route.matches(account) || !account.IsSchedulableForModelWithContext(ctx, route.model) || req.Method != http.MethodPost ||
-			req.URL.Scheme != "https" || req.URL.Host != "api.a6api.vip" || req.URL.EscapedPath() != "/v1/responses" || req.URL.RawQuery != "" || req.URL.ForceQuery {
+			req.URL.Scheme != "https" || req.URL.Host != "api.a6api.vip" || req.URL.User != nil || req.URL.Fragment != "" || req.URL.EscapedPath() != A6ProtocolPath(route.nativeProtocol()) || req.URL.RawQuery != "" || req.URL.ForceQuery {
 			if spent != nil {
 				spent.Store(true)
 			}
 			return blockA6ResponsesTransport(req)
 		}
+	} else if isA6RegisteredAccount(account) {
+		return blockA6ResponsesTransport(req)
 	} else if spent == nil || (!spent.Load() && !isA6DispatchAccount(account)) {
 		return req, nil
 	}

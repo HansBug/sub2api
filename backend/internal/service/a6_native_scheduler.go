@@ -107,7 +107,11 @@ func (r *a6AccountRoute) legacyKey(kind, id string) string {
 	return r.prefix() + "legacy:" + a6LegacyDigest(r.legacyScope, kind, id)
 }
 func (r *a6AccountRoute) prefix() string {
-	return fmt.Sprintf("a6:native:{%d-%d}:", r.groupID, r.policyChannelID)
+	prefix := fmt.Sprintf("a6:native:{%d-%d}:", r.groupID, r.policyChannelID)
+	if r.nativeProtocol() != A6ProtocolResponses {
+		prefix += r.nativeProtocol() + ":"
+	}
+	return prefix
 }
 func (r *a6AccountRoute) pinKey(kind, id string) string {
 	return r.prefix() + "pin:" + a6Digest(strconv.FormatInt(r.userID, 10), strconv.FormatInt(r.apiKeyID, 10), r.model, kind, id)
@@ -170,28 +174,16 @@ type a6AffinityKeys struct {
 }
 
 func a6Continuity(c *gin.Context, r *a6AccountRoute, body []byte, sessionHash string) (a6AffinityKeys, error) {
+	switch r.nativeProtocol() {
+	case A6ProtocolChatCompletions:
+		return a6ChatContinuity(c, r, body, sessionHash)
+	case A6ProtocolMessages:
+		return a6MessagesContinuity(c, r, body)
+	}
 	var out a6AffinityKeys
-	session := ""
-	for _, key := range explicitOpenAIHeaderSessionNames {
-		values := c.Request.Header.Values(key)
-		if len(values) > 1 {
-			return out, errA6Continuity
-		}
-		if len(values) == 1 && strings.TrimSpace(values[0]) != "" {
-			session = strings.TrimSpace(values[0])
-			break
-		}
-	}
-	hasHeader := session != ""
-	if !hasHeader {
-		pv := gjson.GetBytes(body, "prompt_cache_key")
-		if pv.Exists() && pv.Type != gjson.String {
-			return out, errA6Continuity
-		}
-		session = strings.TrimSpace(pv.String())
-	}
-	if len(session) > 1024 {
-		return out, errA6Continuity
+	session, hasHeader, err := a6OpenAIExplicitSession(c, body)
+	if err != nil {
+		return out, err
 	}
 	prior := gjson.GetBytes(body, "previous_response_id")
 	if prior.Exists() && (prior.Type != gjson.String || len(prior.String()) > 1024 || strings.TrimSpace(prior.String()) == "") {
@@ -291,7 +283,9 @@ func (s *OpenAIGatewayService) PrepareA6NativeRoute(ctx context.Context, c *gin.
 	if err != nil {
 		return http.StatusConflict, errA6Continuity
 	}
-	keys.softTTL = s.openAIWSSessionStickyTTL()
+	if keys.softTTL <= 0 {
+		keys.softTTL = s.openAIWSSessionStickyTTL()
+	}
 	owner, oldID, err := s.a6Prior(ctx, route, keys.previous)
 	if errors.Is(err, errA6Continuity) {
 		return http.StatusConflict, errA6Continuity
@@ -318,7 +312,7 @@ func (s *OpenAIGatewayService) PrepareA6NativeRoute(ctx context.Context, c *gin.
 		keys.modes += "s"
 	}
 	var preferred string
-	if keys.useStock {
+	if keys.useStock && !route.registered && route.nativeProtocol() == A6ProtocolResponses {
 		// The stock cache is group scoped. Resolve it through the ordinary hash
 		// migration/Guardian path and offer only an account from the current plan.
 		parentID := s.resolveOpenAIGuardianParentAccountID(ctx, &route.groupID)
@@ -340,6 +334,7 @@ func (s *OpenAIGatewayService) PrepareA6NativeRoute(ctx context.Context, c *gin.
 	route.accountID, route.revision, route.kind, route.owner = member.accountID, p.revision, kind, member.owner
 	route.expected = &member.a6CommittedMember
 	c.Set("a6_native_model", route.model)
+	c.Set("a6_native_protocol", route.nativeProtocol())
 	c.Set("a6_native_supplier_id", member.Supplier)
 	c.Set("a6_native_channel_id", member.Channel)
 	c.Set("a6_native_listing_id", member.Listing)

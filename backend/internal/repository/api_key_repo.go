@@ -173,6 +173,9 @@ func (r *apiKeyRepository) GetByKeyForAuth(ctx context.Context, key string) (*se
 			q.Select(
 				group.FieldID,
 				group.FieldName,
+				group.FieldDescription,
+				group.FieldCreatedAt,
+				group.FieldRequireOauthOnly,
 				group.FieldPlatform,
 				group.FieldIsExclusive,
 				group.FieldStatus,

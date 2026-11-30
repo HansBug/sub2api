@@ -108,6 +108,10 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	defaultMappedModel string,
 	compatPromptCacheTenantIsolated bool,
 ) (*OpenAIForwardResult, error) {
+	route := a6RouteFromContext(ctx)
+	if route != nil && (route.nativeProtocol() != A6ProtocolChatCompletions || !route.matches(account) || gjson.GetBytes(body, "model").String() != route.model) {
+		return nil, errA6Plan
+	}
 	rememberOpenCodeInboundBody(c, body)
 	beginUpstreamResponseModelObservation(c)
 	ClearActualOpenAIUpstreamEndpoint(c)
@@ -130,6 +134,10 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 			},
 		})
 		return nil, errors.New("codex_cli_only restriction: only codex official clients are allowed")
+	}
+
+	if route != nil {
+		return s.forwardAsRawChatCompletions(ctx, c, account, body, "")
 	}
 
 	if account.Platform == PlatformGrok {

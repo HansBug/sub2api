@@ -1,7 +1,7 @@
 <template>
   <div v-if="allocation" class="mt-1 space-y-0.5 text-xs leading-4 tabular-nums text-gray-600 dark:text-gray-300" data-testid="a6-allocation">
     <div class="flex flex-wrap items-baseline gap-x-1.5">
-      <span>{{ t(base + ((allocation.state === 'committed' || allocation.state === 'retained') ? 'nominal' : 'configured')) }}</span>
+      <span>{{ t(base + (['committed', 'retained', 'closed'].includes(allocation.state) ? 'nominal' : 'configured')) }}</span>
       <strong class="font-semibold text-gray-900 dark:text-gray-100">{{ shareText }}</strong>
       <span>{{ t(base + allocation.role) }}</span>
     </div>

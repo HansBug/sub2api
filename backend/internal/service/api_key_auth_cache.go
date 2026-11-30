@@ -60,6 +60,9 @@ type APIKeyAuthUserSnapshot struct {
 
 // APIKeyAuthGroupSnapshot 分组快照
 type APIKeyAuthGroupSnapshot struct {
+	A6Procurement                   bool                          `json:"a6_procurement,omitempty"`
+	CreatedAt                       time.Time                     `json:"created_at,omitzero"`
+	RequireOAuthOnly                bool                          `json:"require_oauth_only,omitempty"`
 	ID                              int64                         `json:"id"`
 	Name                            string                        `json:"name"`
 	Platform                        string                        `json:"platform"`

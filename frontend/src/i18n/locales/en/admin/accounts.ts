@@ -1,6 +1,7 @@
 export default {
     accounts: {
       a6Allocation: {
+        closed: 'Downstream access closed',
         draining: 'Existing conversations only', retained: 'Using last committed allocation',
         nominal: 'Nominal first dispatch', configured: 'Configured share', primary: 'Primary', standby: 'Standby',
         pending: 'Awaiting first commit', excluded: 'Excluded', halted: 'Dispatch paused', unknown: 'Unconfigured',

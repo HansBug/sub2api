@@ -1,0 +1,37 @@
+"""Synthetic products, suppliers and local test credentials."""
+
+import hashlib
+import hmac
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Product:
+    model: str
+    protocol: str
+    supplier_ids: tuple[int, ...]
+    managed: bool = True
+    legacy: bool = False
+
+    @property
+    def platform(self):
+        return "anthropic" if self.protocol == "messages" else "openai"
+
+    @property
+    def path(self):
+        return {"responses": "/v1/responses", "chat_completions": "/v1/chat/completions",
+                "messages": "/v1/messages"}[self.protocol]
+
+
+LEGACY = Product("gpt-6-astra", "responses", (11, 22), legacy=True)
+RESPONSES = Product("gpt-4.1", "responses", (111, 122))
+CHAT = Product("gpt-4o-mini", "chat_completions", (211, 222))
+MESSAGES = Product("claude-sonnet-4-5", "messages", (311, 322))
+PLAIN = Product("gpt-4.1-mini", "responses", (411,), managed=False)
+PRODUCTS = (LEGACY, RESPONSES, CHAT, MESSAGES, PLAIN)
+
+
+def credential(supplier_id):
+    secret = os.environ["FIXTURE_SECRET"].encode()
+    return "sk-" + hmac.new(secret, f"supplier-{supplier_id}".encode(), hashlib.sha256).hexdigest()

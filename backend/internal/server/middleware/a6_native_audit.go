@@ -13,6 +13,7 @@ import (
 )
 
 type a6AuditRecord struct {
+	Protocol          string    `json:"protocol"`
 	Source            string    `json:"source"`
 	TS                time.Time `json:"ts"`
 	RequestID         string    `json:"request_id"`
@@ -36,7 +37,7 @@ type a6AuditRecord struct {
 	a6AuditUsage
 }
 
-// A6NativeAudit observes the canonical native Responses route. The scheduler
+// A6NativeAudit observes the supported native HTTP routes. The scheduler
 // supplies the identity immediately before forwarding. Reads never touch the
 // inbound body, and no external collector or service participates in inference.
 func A6NativeAudit() gin.HandlerFunc {
@@ -46,7 +47,8 @@ func A6NativeAudit() gin.HandlerFunc {
 	}
 	sink := a6AuditSink{dir: dir, segmentSize: 16 << 20, retain: 64}
 	return func(c *gin.Context) {
-		if c.Request.Method != http.MethodPost || c.FullPath() != "/v1/responses" {
+		path := c.FullPath()
+		if c.Request.Method != http.MethodPost || path != "/v1/responses" && path != "/v1/chat/completions" && path != "/v1/messages" {
 			c.Next()
 			return
 		}
@@ -68,15 +70,15 @@ func A6NativeAudit() gin.HandlerFunc {
 
 type a6AuditWriter struct {
 	gin.ResponseWriter
-	c               *gin.Context
-	start, observed time.Time
-	native          service.A6NativeAuditState
-	mu              sync.Mutex
-	media           byte
-	writeFailed     bool
-	json            a6WireJSON
-	sse             a6WireSSE
-	row             a6AuditRecord
+	c                                         *gin.Context
+	start, observed                           time.Time
+	native                                    service.A6NativeAuditState
+	mu                                        sync.Mutex
+	media                                     byte
+	writeFailed, chatFinished, messageStarted bool
+	json                                      a6WireJSON
+	sse                                       a6WireSSE
+	row                                       a6AuditRecord
 }
 
 func (w *a6AuditWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
@@ -181,7 +183,20 @@ func (w *a6AuditWriter) terminal(label, outcome string) {
 	w.row.Terminal, w.row.Outcome = &label, outcome
 }
 
+func (w *a6AuditWriter) firstContent(present bool) {
+	if present && w.row.First == nil && w.row.Terminal == nil {
+		ms := a6Millis(w.observed.Sub(w.start))
+		w.row.First = &ms
+	}
+}
+
 func (w *a6AuditWriter) event(wire string, d *a6WireFields) {
+	if d == nil {
+		if wire == "[DONE]" && w.chatFinished && w.c.GetString("a6_native_protocol") == service.A6ProtocolChatCompletions {
+			w.terminal("[DONE]", "success")
+		}
+		return
+	}
 	kind := d.event
 	if kind == "" {
 		kind = wire
@@ -190,12 +205,35 @@ func (w *a6AuditWriter) event(wire string, d *a6WireFields) {
 		return
 	}
 	w.meters(d.a6AuditUsage)
+	switch w.c.GetString("a6_native_protocol") {
+	case service.A6ProtocolChatCompletions:
+		if d.failure || kind == "error" {
+			w.terminal("error", "response_failed")
+			return
+		}
+		if d.object == "" || d.object == "chat.completion.chunk" {
+			w.firstContent(d.contentDelta)
+			w.chatFinished = w.chatFinished || d.chatFinish
+		}
+		return
+	case service.A6ProtocolMessages:
+		switch kind {
+		case "error":
+			w.terminal("error", "response_failed")
+		case "message_start":
+			w.messageStarted = w.messageStarted || d.messageID
+		case "content_block_delta":
+			w.firstContent(d.contentDelta)
+		case "message_stop":
+			if w.messageStarted {
+				w.terminal("message_stop", "success")
+			}
+		}
+		return
+	}
 	switch kind {
 	case "response.output_text.delta", "response.refusal.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
-		if w.row.First == nil && w.row.Terminal == nil && d.delta {
-			ms := a6Millis(w.observed.Sub(w.start))
-			w.row.First = &ms
-		}
+		w.firstContent(d.delta)
 	case "error", "response.error", "response.failed":
 		w.terminal(kind, "response_failed")
 	case "response.incomplete", "response.cancelled", "response.canceled":
@@ -222,6 +260,10 @@ func (w *a6AuditWriter) finish(end time.Time) a6AuditRecord {
 	status := w.Status()
 	row := &w.row
 	row.Source, row.TS = "sub2_native", w.start.UTC()
+	row.Protocol = c.GetString("a6_native_protocol")
+	if row.Protocol == "" {
+		row.Protocol = service.A6ProtocolResponses
+	}
 	// Use precisely the same native, server-issued context ID as
 	// resolveUsageBillingRequestID, which stores "client:"+this value.
 	id, _ := c.Request.Context().Value(ctxkey.ClientRequestID).(string)
@@ -239,7 +281,11 @@ func (w *a6AuditWriter) finish(end time.Time) a6AuditRecord {
 		switch {
 		case d.failure:
 			w.terminal("error", "response_failed")
-		case d.object == "response" || d.object == "" && d.id:
+		case row.Protocol == service.A6ProtocolMessages && d.event == "message" && d.id && d.messageStop && !row.Stream:
+			w.terminal("message", "success")
+		case row.Protocol == service.A6ProtocolChatCompletions && d.object == "chat.completion" && d.chatFinish && !row.Stream:
+			w.terminal("chat.completion", "success")
+		case row.Protocol == service.A6ProtocolResponses && (d.object == "response" || d.object == "" && d.id):
 			switch d.status {
 			case "failed":
 				w.terminal(d.status, "response_failed")

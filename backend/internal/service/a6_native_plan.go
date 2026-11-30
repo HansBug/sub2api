@@ -37,6 +37,8 @@ type a6Failure struct {
 	Weights map[string]float64 `json:"weights"`
 }
 type a6Commit struct {
+	Protocol        string                       `json:"protocol,omitempty"`
+	Enabled         *bool                        `json:"enabled,omitempty"`
 	Forecast        float64                      `json:"usable_forecast_per_hour,omitempty"`
 	Continuity      bool                         `json:"continuity_first,omitempty"`
 	ContinuityState string                       `json:"continuity_state,omitempty"`
@@ -79,18 +81,13 @@ func (r *a6AccountRoute) readCommit(ctx context.Context, s *OpenAIGatewayService
 		return nil, commit, errA6Plan
 	}
 	ch, err := s.channelService.GetByID(ctx, r.policyChannelID)
-	if err != nil || ch == nil || ch.ID != r.policyChannelID || ch.Status != StatusActive || len(ch.GroupIDs) != 1 || ch.GroupIDs[0] != r.groupID ||
-		ch.RestrictModels || len(ch.ModelMapping[PlatformOpenAI]) != 0 || ch.BillingModelSource != BillingModelSourceUpstream {
+	if err != nil {
 		return nil, commit, errA6Plan
 	}
-	var config struct {
-		Version int                 `json:"version"`
-		Models  map[string]a6Commit `json:"models"`
-	}
-	if !a6Decode(ch.FeaturesConfig["a6_dispatch"], &config) || config.Version != 1 || len(config.Models) != 1 {
+	commit, err = r.channelCommit(ch)
+	if err != nil || commit.Enabled != nil && !*commit.Enabled {
 		return nil, commit, errA6Plan
 	}
-	commit = config.Models[r.model]
 	now := time.Now()
 	if !commit.Feasible || commit.Group != r.groupID || !a6Revision.MatchString(commit.Revision) || commit.Observed.IsZero() || commit.Observed.After(now) || !commit.Expires.After(commit.Observed) || (!commit.Continuity && !commit.Expires.After(now)) ||
 		len(commit.IDs) == 0 || len(commit.Members) != len(commit.IDs) || commit.Cap <= 0 || commit.Cap > 1 {
