@@ -1,0 +1,55 @@
+services:
+  db:
+    image: postgres@sha256:c961aa287d8698297cb26cdfadfbe9fd2cbaf77e53cfffe9636e8d8a1e4d842c
+    environment:
+      POSTGRES_USER: affinity
+      POSTGRES_DB: affinity
+      POSTGRES_PASSWORD: ${FIXTURE_PASSWORD:?}
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -U, affinity]
+      interval: 1s
+      timeout: 2s
+      retries: 45
+  cache:
+    image: redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+    command: [redis-server, --save, '', --appendonly, 'no']
+    tmpfs: [/data]
+  supplier:
+    image: python@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
+    command: [python, -B, /fixture/provider.py]
+    environment:
+      FIXTURE_SECRET: ${FIXTURE_SECRET:?}
+    volumes:
+      - ./provider.py:/fixture/provider.py:ro
+      - ${FIXTURE_TMP:?}/tls:/tls:ro
+    networks:
+      default:
+        aliases: ['${FIXTURE_DNS:?}']
+  gateway:
+    image: ${FIXTURE_IMAGE:?}
+    tmpfs: [/app/data]
+    volumes:
+      - ${FIXTURE_TMP:?}/tls/ca.pem:/fixture-ca.pem:ro
+    environment:
+      SSL_CERT_FILE: /fixture-ca.pem
+      AUTO_SETUP: 'true'
+      DATABASE_HOST: db
+      DATABASE_USER: affinity
+      DATABASE_DBNAME: affinity
+      DATABASE_PASSWORD: ${FIXTURE_PASSWORD:?}
+      DATABASE_SSLMODE: disable
+      REDIS_HOST: cache
+      ADMIN_EMAIL: admin@fixture.invalid
+      ADMIN_PASSWORD: ${FIXTURE_PASSWORD:?}
+      LOG_LEVEL: warn
+      A6_NATIVE_GROUP_ID: '2'
+      A6_NATIVE_CHANNEL_ID: '1'
+    depends_on:
+      db:
+        condition: service_healthy
+      cache:
+        condition: service_started
+networks:
+  default:
+    internal: true

@@ -653,7 +653,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	defer inflightRelease()
 
-	// Generate session hash (header first; fallback to prompt_cache_key)
+	// Compute the stock routing hash from the original client request.
 	sessionHash := h.gatewayService.GenerateSessionHash(c, sessionHashBody)
 	if h.rejectIfCyberSessionBlocked(c, apiKey, sessionHashBody, reqModel, cyberBlockFormatResponses) {
 		return
@@ -693,7 +693,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// token 计费部分仍受利润门保护，独立图片/视频端点才在门外。
 	pricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	c.Request = c.Request.WithContext(pricingCtx)
-	if status, err := h.gatewayService.PrepareA6NativeRoute(c.Request.Context(), c, reqModel, sessionHashBody); err != nil {
+	if status, err := h.gatewayService.PrepareA6NativeRoute(c.Request.Context(), c, reqModel, sessionHashBody, sessionHash); err != nil {
 		h.handleStreamingAwareError(c, status, "native_route_error", err.Error(), streamStarted)
 		return
 	}

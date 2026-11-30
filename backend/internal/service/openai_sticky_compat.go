@@ -155,6 +155,11 @@ func (s *OpenAIGatewayService) setStickySessionAccountID(ctx context.Context, gr
 	if s == nil || s.cache == nil || accountID <= 0 {
 		return nil
 	}
+	// Native enrollment is atomic and scoped to the authenticated user and API key.
+	// Publishing it here would give other tenants in this group a false legacy binding.
+	if ctx != nil && HasA6AccountRoute(ctx) {
+		return nil
+	}
 	primaryKey := s.openAISessionCacheKey(sessionHash)
 	if primaryKey == "" {
 		return nil

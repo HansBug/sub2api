@@ -18,6 +18,10 @@ English | [中文](README_CN.md) | [日本語](README_JA.md)
 
 </div>
 
+## A6 dispatch fork
+
+This branch extends Sub2API v0.2.26 with procurement shares for a managed OpenAI Responses group. Sub2API selects the upstream account, forwards the original model request and records usage. The companion dashboard calculates shares and publishes them through the admin API. [Configuration and session affinity](docs/a6-account-dispatch.md) · [Dispatch console](https://github.com/HansBug/a6-dispatch-console)
+
 ## ⚠️ Important Notice
 
 Please read the following carefully before using this project:

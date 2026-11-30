@@ -42,6 +42,14 @@ for i=2,1+pins do
   elseif string.sub(modes,i-1,i-1)=='r' then return {'unknown',''} end
 end
 local kind='affinity'
+-- Native continuation records are authoritative. A computed session or stock
+-- account is only a routing preference and must still be eligible in this plan.
+local softKey=KEYS[2+2*pins]
+if owner=='' and softKey then
+  local candidate=redis.call('GET',softKey)
+  if candidate and allowed[candidate] then owner=candidate end
+end
+if owner=='' and allowed[ARGV[6]] then owner=ARGV[6] end
 if owner~='' then
   if not allowed[owner] then return {'unavailable',''} end
 else
@@ -60,7 +68,10 @@ else
   redis.call('HSET',KEYS[1],owner,string.format('%.17g',best-total))
   redis.call('EXPIRE',KEYS[1],86400)
 end
-for i=2,1+pins do redis.call('SET',KEYS[i],owner,'EX',ttl) end
+for i=2,1+pins do
+  if string.sub(modes,i-1,i-1)~='p' then redis.call('SET',KEYS[i],owner,'EX',ttl) end
+end
+if softKey then redis.call('SET',softKey,owner,'EX',ARGV[7]) end
 return {kind,owner}
 `)
 
@@ -153,12 +164,15 @@ type a6AffinityKeys struct {
 	keys     []string
 	modes    string
 	previous string
+	softKey  string
+	softTTL  time.Duration
+	useStock bool
 }
 
-func a6Continuity(c *gin.Context, r *a6AccountRoute, body []byte) (a6AffinityKeys, error) {
+func a6Continuity(c *gin.Context, r *a6AccountRoute, body []byte, sessionHash string) (a6AffinityKeys, error) {
 	var out a6AffinityKeys
 	session := ""
-	for _, key := range []string{"session-id", "session_id", "conversation_id", "x-session-affinity", "x-session-id", "x-opencode-session", "x-conversation-id"} {
+	for _, key := range explicitOpenAIHeaderSessionNames {
 		values := c.Request.Header.Values(key)
 		if len(values) > 1 {
 			return out, errA6Continuity
@@ -168,7 +182,8 @@ func a6Continuity(c *gin.Context, r *a6AccountRoute, body []byte) (a6AffinityKey
 			break
 		}
 	}
-	if session == "" {
+	hasHeader := session != ""
+	if !hasHeader {
 		pv := gjson.GetBytes(body, "prompt_cache_key")
 		if pv.Exists() && pv.Type != gjson.String {
 			return out, errA6Continuity
@@ -195,24 +210,37 @@ func a6Continuity(c *gin.Context, r *a6AccountRoute, body []byte) (a6AffinityKey
 		out.legacy = append(out.legacy, r.legacyKey("conversation", strings.TrimSpace(cv.String())))
 		out.modes += "r"
 	}
+	hasContinuation := len(out.keys) != 0 || out.previous != ""
+	// Independent conversations can share a prompt cache key or first prompt.
+	// Their response/conversation IDs prove ownership without linking those hints.
+	if hasContinuation && !hasHeader {
+		return out, nil
+	}
 	stateful := c.GetHeader("x-codex-turn-state") != "" || gjson.GetBytes(body, `input.#(type=="item_reference")`).Exists()
-	requireSession := stateful && len(out.keys) == 0 && out.previous == ""
+	requireSession := stateful && !hasContinuation
 	if requireSession && session == "" {
 		return out, errA6Continuity
 	}
+	out.useStock = sessionHash != "" && !hasContinuation && !requireSession
 	if session != "" {
 		out.keys = append(out.keys, r.pinKey("session", session))
 		out.legacy = append(out.legacy, r.legacyKey("session", session))
 		if requireSession {
 			out.modes += "r"
+		} else if out.useStock && preserveOpenAIGuardianParentBinding(c.Request.Context(), sessionHash) {
+			// A review using its parent's own session ID may read the pin, but
+			// a fallback account serving the review must not claim the parent.
+			out.modes += "p"
 		} else {
 			out.modes += "s"
 		}
+	} else if out.useStock {
+		out.softKey = r.pinKey("openai_session_hash", sessionHash)
 	}
 	return out, nil
 }
 
-func (p *a6Plan) pick(ctx context.Context, r *a6AccountRoute, keys a6AffinityKeys, owner string) (a6NativeMember, string, error) {
+func (p *a6Plan) pick(ctx context.Context, r *a6AccountRoute, keys a6AffinityKeys, owner, preferred string) (a6NativeMember, string, error) {
 	order := make([]string, 0, len(p.weights))
 	for key := range p.weights {
 		order = append(order, key)
@@ -227,7 +255,11 @@ func (p *a6Plan) pick(ctx context.Context, r *a6AccountRoute, keys a6AffinityKey
 	state := r.prefix() + "scores:" + a6Digest(r.model, p.revision, string(rawWeights))
 	redisKeys := append([]string{state}, keys.keys...)
 	redisKeys = append(redisKeys, keys.legacy...)
-	reply, err := a6PickScript.Run(ctx, r.cache, redisKeys, string(allowed), string(rawWeights), owner, keys.modes, int64(a6PinTTL/time.Second)).StringSlice()
+	if keys.softKey != "" {
+		redisKeys = append(redisKeys, keys.softKey)
+	}
+	reply, err := a6PickScript.Run(ctx, r.cache, redisKeys, string(allowed), string(rawWeights), owner, keys.modes,
+		int64(a6PinTTL/time.Second), preferred, int64(keys.softTTL/time.Second)).StringSlice()
 	if err != nil || len(reply) != 2 {
 		return a6NativeMember{}, "", errA6Plan
 	}
@@ -244,7 +276,7 @@ func (p *a6Plan) pick(ctx context.Context, r *a6AccountRoute, keys a6AffinityKey
 }
 
 // Choose exactly once, after native authentication, billing eligibility and per-user slot admission.
-func (s *OpenAIGatewayService) PrepareA6NativeRoute(ctx context.Context, c *gin.Context, model string, body []byte) (int, error) {
+func (s *OpenAIGatewayService) PrepareA6NativeRoute(ctx context.Context, c *gin.Context, model string, body []byte, sessionHash string) (int, error) {
 	route := a6RouteFromContext(ctx)
 	if route == nil {
 		return 0, nil
@@ -255,10 +287,11 @@ func (s *OpenAIGatewayService) PrepareA6NativeRoute(ctx context.Context, c *gin.
 	if model != route.model {
 		return http.StatusNotFound, errors.New("model is unavailable for this group")
 	}
-	keys, err := a6Continuity(c, route, body)
+	keys, err := a6Continuity(c, route, body, sessionHash)
 	if err != nil {
 		return http.StatusConflict, errA6Continuity
 	}
+	keys.softTTL = s.openAIWSSessionStickyTTL()
 	owner, oldID, err := s.a6Prior(ctx, route, keys.previous)
 	if errors.Is(err, errA6Continuity) {
 		return http.StatusConflict, errA6Continuity
@@ -284,7 +317,20 @@ func (s *OpenAIGatewayService) PrepareA6NativeRoute(ctx context.Context, c *gin.
 		keys.legacy = append(keys.legacy, route.legacyKey("response", keys.previous))
 		keys.modes += "s"
 	}
-	member, kind, err := p.pick(ctx, route, keys, owner)
+	var preferred string
+	if keys.useStock {
+		// The stock cache is group scoped. Resolve it through the ordinary hash
+		// migration/Guardian path and offer only an account from the current plan.
+		parentID := s.resolveOpenAIGuardianParentAccountID(ctx, &route.groupID)
+		if m, ok := p.accounts[parentID]; ok && p.allowed[m.owner] {
+			preferred = m.owner
+		} else if !preserveOpenAIGuardianParentBinding(ctx, sessionHash) {
+			if accountID, err := s.getStickySessionAccountID(ctx, &route.groupID, sessionHash); err == nil {
+				preferred = p.accounts[accountID].owner
+			}
+		}
+	}
+	member, kind, err := p.pick(ctx, route, keys, owner, preferred)
 	if errors.Is(err, errA6Continuity) {
 		return http.StatusConflict, err
 	}

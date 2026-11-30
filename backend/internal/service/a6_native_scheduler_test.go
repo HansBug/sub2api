@@ -145,7 +145,7 @@ func TestA6NativeRedisWeightedAffinity(t *testing.T) {
 	var wg sync.WaitGroup
 	dispatch := func(affinity a6AffinityKeys) {
 		defer wg.Done()
-		m, kind, e := p.pick(ctx, r, affinity, "")
+		m, kind, e := p.pick(ctx, r, affinity, "", "")
 		lock.Lock()
 		defer lock.Unlock()
 		if e != nil {
@@ -173,16 +173,16 @@ func TestA6NativeRedisWeightedAffinity(t *testing.T) {
 	require.Equal(t, map[string]int{"new": 1, "affinity": 31}, modes)
 	owner, _ := r.cache.Get(ctx, sticky.keys[0]).Result()
 	delete(p.allowed, owner)
-	_, _, err = p.pick(ctx, r, sticky, "")
+	_, _, err = p.pick(ctx, r, sticky, "", "")
 	require.ErrorIs(t, err, errA6Plan)
 	unknown := a6AffinityKeys{keys: []string{"missing"}, legacy: []string{"missing-old"}, modes: "r"}
-	_, _, err = p.pick(ctx, r, unknown, "")
+	_, _, err = p.pick(ctx, r, unknown, "", "")
 	require.ErrorIs(t, err, errA6Continuity)
 	require.Equal(t, "a6abe3380f20aec85c3f11573d065fc336f659ec4fe0c286800d3a00a0489cee", a6LegacyDigest("key-v3", r.model))
 	require.Equal(t, "c53e3cb8e1de05211a1a5ddf18f39f3cab63bb029cbe23fc504a835a62430d6c", a6LegacyDigest("can<>&", "工具😀\x7f"))
 	other := "73/33/43/53"
 	require.NoError(t, r.cache.Set(ctx, "missing-old", other, time.Hour).Err())
-	result, kind, err := p.pick(ctx, r, unknown, "")
+	result, kind, err := p.pick(ctx, r, unknown, "", "")
 	require.NoError(t, err)
 	require.Equal(t, other, result.owner)
 	require.Equal(t, "affinity", kind)
@@ -288,9 +288,9 @@ func TestA6NativeContinuityDrainingResumesOnlyItsOwnPins(t *testing.T) {
 	server := miniredis.RunT(t)
 	r.cache = redis.NewClient(&redis.Options{Addr: server.Addr()})
 	t.Cleanup(func() { _ = r.cache.Close() })
-	_, _, err = p.pick(ctx, r, a6AffinityKeys{}, "")
+	_, _, err = p.pick(ctx, r, a6AffinityKeys{}, "", "")
 	require.ErrorIs(t, err, errA6Plan)
-	obj, kind, err := p.pick(ctx, r, a6AffinityKeys{}, "73/33/43/53")
+	obj, kind, err := p.pick(ctx, r, a6AffinityKeys{}, "73/33/43/53", "")
 	require.NoError(t, err)
 	require.Equal(t, int64(73), obj.accountID)
 	require.Equal(t, "affinity", kind)

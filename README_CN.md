@@ -18,6 +18,10 @@
 
 </div>
 
+## A6 按份额调度分支
+
+本分支基于 Sub2API v0.2.26。下游直接使用原模型名请求 Sub2API，由网关按已提交的采购份额选账号、转发并计量。配套工作台计算配比，通过管理 API 发布到网关。[配置与会话亲和](docs/a6-account-dispatch.md) · [调度工作台](https://github.com/HansBug/a6-dispatch-console)
+
 
 ## ⚠️ 重要提醒
 
