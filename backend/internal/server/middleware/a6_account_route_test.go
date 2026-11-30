@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
@@ -99,7 +100,19 @@ func TestA6RegisteredGroupCannotFallThroughWhenChannelIsClosedOrMissing(t *testi
 	require.Contains(t, list.Body.String(), "Company-Reasoner.Beta")
 	require.Contains(t, list.Body.String(), "anthropic")
 	available = false
-	require.Equal(t, 503, request("POST", "/v1/messages").Code)
+	closed := request("POST", "/v1/messages")
+	require.Equal(t, 503, closed.Code)
+	var envelope struct {
+		Type  string `json:"type"`
+		Error struct {
+			Type string `json:"type"`
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(closed.Body.Bytes(), &envelope))
+	require.Equal(t, "error", envelope.Type)
+	require.Equal(t, "api_error", envelope.Error.Type)
+	require.Equal(t, "a6_model_closed", envelope.Error.Code)
 	list = request("GET", "/v1/models")
 	require.Equal(t, 200, list.Code)
 	require.NotContains(t, list.Body.String(), "Company-Reasoner.Beta")

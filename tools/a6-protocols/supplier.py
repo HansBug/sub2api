@@ -102,10 +102,11 @@ class Supplier(BaseHTTPRequestHandler):
             conversation = conversation.get("id")
         with self.lock:
             serial = len(self.receipts) + 1
-            valid = bool(product and self.path == product.path and body.get("model") == product.model)
+            valid = bool(product and self.path == product.supplier_path and body.get("model") == product.model)
             if valid and product.protocol == "messages":
-                valid = (self.headers.get("x-api-key") == key and self.headers.get("Authorization") == "Bearer " + key
-                         and self.headers.get("anthropic-version") == "2023-06-01")
+                valid = self.headers.get("x-api-key") == key and self.headers.get("anthropic-version") == "2023-06-01"
+                if product.managed:
+                    valid = valid and self.headers.get("Authorization") == "Bearer " + key
             if valid and product.protocol != "messages":
                 valid = self.headers.get("Authorization") == "Bearer " + key
             valid = valid and all(not val or self.owners.get(val) == sid for val in [previous, conversation])

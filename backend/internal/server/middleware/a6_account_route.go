@@ -28,7 +28,13 @@ func a6ConfiguredID(name string, fallback int64) int64 {
 }
 
 func a6RouteError(c *gin.Context, status int, code, message string) {
-	c.AbortWithStatusJSON(status, gin.H{"error": gin.H{"type": "invalid_request_error", "code": code, "message": message}})
+	details := gin.H{"type": "invalid_request_error", "code": code, "message": message}
+	body := gin.H{"error": details}
+	if c.Request.URL.Path == "/v1/messages" {
+		body["type"] = "error"
+		details["type"] = anthropicErrorType(status)
+	}
+	c.AbortWithStatusJSON(status, body)
 }
 
 // Route identity is determined by the native database and scheduler. Reject reserved fields before logging.

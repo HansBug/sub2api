@@ -19,7 +19,7 @@ When the console checkout contains its native publication test, select the real 
 A6_CONSOLE_CHECKOUT="$CONSOLE_CHECKOUT" tools/a6-protocols/run.sh publisher "$MULTI_PROTOCOL_IMAGE" >publisher.json
 ```
 
-`candidate` requires the new scope registration and protocol-specific handlers. It runs all three managed products together with the historical Astra group and an ordinary native group. It checks the following behavior.
+`candidate` requires the new scope registration and protocol-specific handlers. It runs the three managed products together with the historical Astra group and ordinary native groups for all three protocols. Both modes compare ordinary JSON and SSE responses with the supplier, including the stock Anthropic supplier query. It checks the following behavior.
 
 - Eight independent first turns per protocol alternate JSON and SSE. An additional round interleaves all three products. The supplier identifies each purchase from the credential received on the original endpoint. The fixture uses different weights for Responses, Chat Completions, and Messages.
 - The response body or SSE event sequence matches the supplier's protocol, model, issued response ID, content, and usage. The supplier compares the original request path and model. The buyer probe compares the JSON sent over TLS, including tool definitions, and records both request body hashes.

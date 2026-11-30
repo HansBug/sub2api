@@ -9,7 +9,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from catalog import CHAT, LEGACY, MESSAGES, PLAIN, PRODUCTS, RESPONSES
+from catalog import CHAT, LEGACY, MESSAGES, PLAIN, PLAIN_CHAT, PLAIN_MESSAGES, PRODUCTS, RESPONSES
 from gateway import Admin, Scope, check, exchange, records
 
 
@@ -95,7 +95,7 @@ class Probe:
               f"{product.protocol} #{index} HTTP {actual}: {len(additions)} upstream POSTs, expected {expected_count}")
         if not success or not strict:
             return row
-        check(receipt["valid"] and receipt["status"] == 200 and receipt["path"] == path and
+        check(receipt["valid"] and receipt["status"] == 200 and receipt["path"] == product.supplier_path and
               receipt["model"] == body["model"] and sid in scope.accounts, f"upstream identity/path/model #{index}")
         check(receipt["body"] == body, f"upstream JSON #{index} changed fields: "
               f"{[k for k in (body.keys() | receipt['body'].keys()) if body.get(k) != receipt['body'].get(k)]}")
@@ -144,6 +144,16 @@ class Probe:
                                           "closed_dynamic_group_http": result["status"],
                                           "closed_dynamic_group_tls_posts": result["posts"],
                                           "closed_dynamic_models_list_includes_product": True}
+        self.results["ordinary_native_protocols"] = self.ordinary()
+
+    def ordinary(self):
+        outcomes = {}
+        for product in (PLAIN, PLAIN_CHAT, PLAIN_MESSAGES):
+            rows = [self.post(product, body=request_body(product, f"unmanaged {product.protocol} {stream}", stream=stream))
+                    for stream in (False, True)]
+            outcomes[product.protocol] = {"http": [row["status"] for row in rows], "supplier_path": product.supplier_path,
+                                          "wire_body_unchanged": all(row["body_exact"] for row in rows)}
+        return outcomes
 
     def unpublished(self):
         return {product.model: self.post(product, status=503)["status"] for product in (RESPONSES, CHAT, MESSAGES)}
@@ -323,7 +333,7 @@ class Probe:
     def candidate(self):
         self.scopes[LEGACY].policy(0.5)
         self.post(LEGACY)
-        self.post(PLAIN)
+        self.case("ordinary_native_protocols", self.ordinary)
         self.case("new_accounts_before_first_commit", self.unpublished)
         for product, share in [(RESPONSES, 0.75), (CHAT, 0.25), (MESSAGES, 0.5)]:
             self.case(product.protocol + "_weights", self.weighted, product, share)

@@ -23,13 +23,20 @@ class Product:
         return {"responses": "/v1/responses", "chat_completions": "/v1/chat/completions",
                 "messages": "/v1/messages"}[self.protocol]
 
+    @property
+    def supplier_path(self):
+        # The stock Anthropic API-key gateway appends this query to its supplier URL.
+        return self.path + ("?beta=true" if self.protocol == "messages" and not self.managed else "")
+
 
 LEGACY = Product("gpt-6-astra", "responses", (11, 22), legacy=True)
 RESPONSES = Product("gpt-4.1", "responses", (111, 122))
 CHAT = Product("gpt-4o-mini", "chat_completions", (211, 222))
 MESSAGES = Product("claude-sonnet-4-5", "messages", (311, 322))
 PLAIN = Product("gpt-4.1-mini", "responses", (411,), managed=False)
-PRODUCTS = (LEGACY, RESPONSES, CHAT, MESSAGES, PLAIN)
+PLAIN_CHAT = Product("gpt-4o", "chat_completions", (511,), managed=False)
+PLAIN_MESSAGES = Product("claude-3-5-haiku-20241022", "messages", (611,), managed=False)
+PRODUCTS = (LEGACY, RESPONSES, CHAT, MESSAGES, PLAIN, PLAIN_CHAT, PLAIN_MESSAGES)
 
 
 def credential(supplier_id):

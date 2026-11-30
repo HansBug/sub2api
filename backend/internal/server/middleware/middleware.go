@@ -103,17 +103,21 @@ type GatewayErrorWriter func(c *gin.Context, status int, message string)
 // AnthropicErrorWriter 按 Anthropic API 规范输出错误；error.type 随状态码映射
 // （404 -> not_found_error，403 -> permission_error，其余 api_error）。
 func AnthropicErrorWriter(c *gin.Context, status int, message string) {
-	errorType := "api_error"
-	switch status {
-	case http.StatusNotFound:
-		errorType = "not_found_error"
-	case http.StatusForbidden:
-		errorType = "permission_error"
-	}
 	c.JSON(status, gin.H{
 		"type":  "error",
-		"error": gin.H{"type": errorType, "message": message},
+		"error": gin.H{"type": anthropicErrorType(status), "message": message},
 	})
+}
+
+func anthropicErrorType(status int) string {
+	switch status {
+	case http.StatusNotFound:
+		return "not_found_error"
+	case http.StatusForbidden:
+		return "permission_error"
+	default:
+		return "api_error"
+	}
 }
 
 // GoogleErrorWriter 按 Google API 规范输出错误

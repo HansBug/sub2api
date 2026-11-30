@@ -6,7 +6,7 @@ import pathlib
 import sys
 from decimal import Decimal
 
-from catalog import LEGACY, MESSAGES, PLAIN
+from catalog import LEGACY, PRODUCTS
 
 
 def reconcile(client, database, trace):
@@ -25,6 +25,7 @@ def reconcile(client, database, trace):
     sums = collections.defaultdict(Decimal)
     summary = collections.Counter()
     samples = {}
+    catalog = {product.model: product for product in PRODUCTS}
     verify(len(usage) == len(database["usage"]), "duplicate usage request ID", list(usage))
     verify(len(trace) == len(audit), "duplicate audit request ID", len(trace))
     verify(len(database["dedup"]) == len(dedup) == len(paid), "one billing deduction per success",
@@ -36,8 +37,8 @@ def reconcile(client, database, trace):
         rid = request["rid"]
         native = audit.get(rid)
         ledger = usage.get("client:" + (rid or ""))
-        managed = (request["scope"] != PLAIN.model and
-                   (client["mode"] != "baseline" or request["scope"] == LEGACY.model))
+        product = catalog[request["scope"]]
+        managed = product.managed and (client["mode"] != "baseline" or product == LEGACY)
         if managed and request["posts"]:
             verify(native is not None, "managed attempt has matching audit ID", request)
         if not managed:
@@ -61,10 +62,10 @@ def reconcile(client, database, trace):
                 expected_outcome = "success" if request["status"] == 200 else "upstream_error"
                 verify(native["outcome"] == expected_outcome, "native audit outcome", [rid, native["outcome"], expected_outcome])
                 if expected_outcome == "success":
-                    wire_input = 16 if request["scope"] == MESSAGES.model else 20
+                    wire_input = 16 if product.protocol == "messages" else 20
                     actual = [native["input_tokens"], native["output_tokens"], native["cached_input_tokens"],
                               native["cache_creation_input_tokens"] or 0]
-                    expected_counts = [wire_input, 6, 4, 2 if request["scope"] == MESSAGES.model else 0]
+                    expected_counts = [wire_input, 6, 4, 2 if product.protocol == "messages" else 0]
                     verify(actual == expected_counts, "audit matches supplier token meters", [request["scope"], actual, expected_counts])
                     verify(bool(native["terminal"]), "managed JSON/SSE terminal", [rid, native])
                 request["audit_outcome"] = native["outcome"]
@@ -80,7 +81,7 @@ def reconcile(client, database, trace):
                     "inbound_endpoint": request["path"], "upstream_endpoint": request["path"]}
         verify(all(ledger.get(k) == v for k, v in expected.items()), "native usage account/model/path", [rid, expected, ledger])
         counts = [ledger[k] for k in ("input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens")]
-        intended = [16, 6, 4, 2 if request["scope"] == MESSAGES.model else 0]
+        intended = [16, 6, 4, 2 if product.protocol == "messages" else 0]
         verify(counts == intended, "billing splits uncached input/output/cache read/write", [request["scope"], counts, intended])
         amount = Decimal(ledger["actual_cost"])
         expected_amount = sum(Decimal(price) * count for price, count in zip(["0.001", "0.002", "0.0005", "0.003"], intended))
