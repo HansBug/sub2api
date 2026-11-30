@@ -17,7 +17,12 @@ When the console checkout contains its native publication test, select the real 
 
 ```bash
 A6_CONSOLE_CHECKOUT="$CONSOLE_CHECKOUT" tools/a6-protocols/run.sh publisher "$MULTI_PROTOCOL_IMAGE" >publisher.json
+A6_CONSOLE_CHECKOUT="$CONSOLE_CHECKOUT" tools/a6-protocols/run.sh publisher-baseline "$PRE_MULTI_PROTOCOL_IMAGE" >publisher-baseline.json
 ```
+
+The publisher baseline checks that the controller declines to expose products on an incompatible gateway. The report requires zero inference requests, supplier POSTs, native audit rows, usage rows, and billing deductions. The positive publisher run requires a paid request for each of the three published models.
+
+The administrator's single-group GET reports the runtime capability. Positive tests require integer `a6_procurement_gate_version=1` on an ordinary group and a registered group. Historical images omit the field.
 
 `candidate` requires the new scope registration and protocol-specific handlers. It runs the three managed products together with the historical Astra group and ordinary native groups for all three protocols. Both modes compare ordinary JSON and SSE responses with the supplier, including the stock Anthropic supplier query. It checks the following behavior.
 

@@ -8,10 +8,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/a6cache"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/redisfixture"
 	"github.com/alicebob/miniredis/v2"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
+
+func a6FixtureMap(t *testing.T, fields map[string]any, key string) map[string]any {
+	t.Helper()
+	object, ok := fields[key].(map[string]any)
+	require.Truef(t, ok, "expected %q to be a JSON object, got %T", key, fields[key])
+	return object
+}
 
 func a6NativeFixture() (*a6AccountRoute, a6Commit, []Account) {
 	const rev = "0123456789abcdef"
@@ -48,7 +56,7 @@ func TestA6NativeCommittedPlanAndAtomicEnrollment(t *testing.T) {
 	commit.Failovers["33"] = a6Failure{Domain: "33", Weights: map[string]float64{"11": .75, "22": .25}}
 	_, err = check()
 	require.NoError(t, err)
-	first := rows[0].Extra["a6_dispatch"].(map[string]any)
+	first := a6FixtureMap(t, rows[0].Extra, "a6_dispatch")
 	first["share"] = .7
 	_, err = check()
 	require.Error(t, err)
@@ -81,14 +89,15 @@ func TestA6NativeCommittedPlanAndAtomicEnrollment(t *testing.T) {
 	require.Error(t, err)
 	rows[2].Status = StatusActive
 	rows[0].Status = StatusActive
-	rows[0].Extra["a6_dispatch_health"] = map[string]any{"version": 1, "model": r.model, "supplier_id": 11, "channel_id": 21, "listing_id": 31, "until": time.Now().Add(time.Minute).Format(time.RFC3339)}
+	health := map[string]any{"version": 1, "model": r.model, "supplier_id": 11, "channel_id": 21, "listing_id": 31, "until": time.Now().Add(time.Minute).Format(time.RFC3339)}
+	rows[0].Extra["a6_dispatch_health"] = health
 	p, err = check()
 	require.NoError(t, err)
 	require.False(t, p.allowed["71/11/21/31"])
-	rows[0].Extra["a6_dispatch_health"].(map[string]any)["listing_id"] = 111
+	health["listing_id"] = 111
 	_, err = check()
 	require.Error(t, err)
-	rows[0].Extra["a6_dispatch_health"].(map[string]any)["until"] = time.Now().Add(-time.Minute).Format(time.RFC3339)
+	health["until"] = time.Now().Add(-time.Minute).Format(time.RFC3339)
 	p, err = check()
 	require.NoError(t, err)
 	require.True(t, p.allowed["71/11/21/31"])
@@ -137,8 +146,7 @@ func TestA6NativeRedisWeightedAffinity(t *testing.T) {
 	p, err := s.a6CompilePlan(ctx, r, c, rows, time.Now())
 	require.NoError(t, err)
 	server := miniredis.RunT(t)
-	r.cache = redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = r.cache.Close() })
+	r.cache = a6cache.New(redisfixture.NewClient(t, server))
 	var lock sync.Mutex
 	counts := map[int64]int{}
 	modes := map[string]int{}
@@ -171,7 +179,8 @@ func TestA6NativeRedisWeightedAffinity(t *testing.T) {
 	wg.Wait()
 	require.Len(t, counts, 1)
 	require.Equal(t, map[string]int{"new": 1, "affinity": 31}, modes)
-	owner, _ := r.cache.Get(ctx, sticky.keys[0]).Result()
+	owner, err := server.Get(sticky.keys[0])
+	require.NoError(t, err)
 	delete(p.allowed, owner)
 	_, _, err = p.pick(ctx, r, sticky, "", "")
 	require.ErrorIs(t, err, errA6Plan)
@@ -181,12 +190,13 @@ func TestA6NativeRedisWeightedAffinity(t *testing.T) {
 	require.Equal(t, "a6abe3380f20aec85c3f11573d065fc336f659ec4fe0c286800d3a00a0489cee", a6LegacyDigest("key-v3", r.model))
 	require.Equal(t, "c53e3cb8e1de05211a1a5ddf18f39f3cab63bb029cbe23fc504a835a62430d6c", a6LegacyDigest("can<>&", "工具😀\x7f"))
 	other := "73/33/43/53"
-	require.NoError(t, r.cache.Set(ctx, "missing-old", other, time.Hour).Err())
+	require.NoError(t, server.Set("missing-old", other))
+	server.SetTTL("missing-old", time.Hour)
 	result, kind, err := p.pick(ctx, r, unknown, "", "")
 	require.NoError(t, err)
 	require.Equal(t, other, result.owner)
 	require.Equal(t, "affinity", kind)
-	saved, err := r.cache.Get(ctx, "missing").Result()
+	saved, err := server.Get("missing")
 	require.NoError(t, err)
 	require.Equal(t, other, saved)
 	// No requests retain credentials in data persisted by the scheduler.
@@ -208,11 +218,13 @@ func TestA6NativeMissingLegacyOwnerAndStorageFailure(t *testing.T) {
 	ctx := context.Background()
 	server := miniredis.RunT(t)
 	r, _, _ := a6NativeFixture()
-	r.cache = redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = r.cache.Close() })
+	client := redisfixture.NewClient(t, server)
+	r.cache = a6cache.New(client)
+	missing := client.Get(ctx, "absent-response-owner").Err()
+	require.Error(t, missing)
 	for _, tc := range []struct{ cause, expected error }{
 		{ErrStickySessionNotFound, errA6Continuity},
-		{redis.Nil, errA6Continuity},
+		{missing, errA6Continuity},
 		{context.DeadlineExceeded, errA6Plan},
 	} {
 		svc := &OpenAIGatewayService{cache: a6MissingLegacyOwner{&stubGatewayCache{}, tc.cause}}
@@ -227,13 +239,15 @@ func TestA6NativeContinuityRoutesUseOnlyLiveCommittedAccounts(t *testing.T) {
 	require.True(t, a6Decode(c, &raw))
 	raw["continuity_first"], raw["continuity_state"], raw["normal_merchant_cap"] = true, "degraded", .35
 	raw["merchant_cap"], raw["usable_forecast_per_hour"] = .75, 100.
+	members := a6FixtureMap(t, raw, "members")
 	for _, a := range rows {
-		member := raw["members"].(map[string]any)[fmt.Sprint(a.ID)].(map[string]any)
+		member := a6FixtureMap(t, members, fmt.Sprint(a.ID))
 		member["capacity_per_hour"] = 120.
-		a.Extra["a6_dispatch"].(map[string]any)["capacity_per_hour"] = 120.
+		a6FixtureMap(t, a.Extra, "a6_dispatch")["capacity_per_hour"] = 120.
 	}
-	raw["failovers"].(map[string]any)["11"] = map[string]any{"domain": "11", "weights": map[string]float64{"33": 1}, "merchant_cap": 1.}
-	raw["failovers"].(map[string]any)["22"] = map[string]any{"domain": "22", "weights": map[string]float64{"11": .5, "33": .5}, "merchant_cap": .5}
+	failovers := a6FixtureMap(t, raw, "failovers")
+	failovers["11"] = map[string]any{"domain": "11", "weights": map[string]float64{"33": 1}, "merchant_cap": 1.}
+	failovers["22"] = map[string]any{"domain": "22", "weights": map[string]float64{"11": .5, "33": .5}, "merchant_cap": .5}
 	require.True(t, a6Decode(raw, &c))
 	s := new(OpenAIGatewayService)
 	ctx := context.Background()
@@ -268,9 +282,10 @@ func TestA6NativeContinuityDrainingResumesOnlyItsOwnPins(t *testing.T) {
 	raw["continuity_first"], raw["continuity_state"], raw["normal_merchant_cap"] = true, "protected", .75
 	raw["merchant_cap"], raw["usable_forecast_per_hour"] = .75, 100.
 	raw["failovers"] = map[string]any{} // An incomplete slow-monitor projection must not stop healthy accounts.
+	members := a6FixtureMap(t, raw, "members")
 	for i, a := range rows {
-		m := raw["members"].(map[string]any)[fmt.Sprint(a.ID)].(map[string]any)
-		d := a.Extra["a6_dispatch"].(map[string]any)
+		m := a6FixtureMap(t, members, fmt.Sprint(a.ID))
+		d := a6FixtureMap(t, a.Extra, "a6_dispatch")
 		if i == 2 {
 			m["state"], d["state"] = "draining", "draining"
 		} else {
@@ -286,8 +301,7 @@ func TestA6NativeContinuityDrainingResumesOnlyItsOwnPins(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, p.weights)
 	server := miniredis.RunT(t)
-	r.cache = redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = r.cache.Close() })
+	r.cache = a6cache.New(redisfixture.NewClient(t, server))
 	_, _, err = p.pick(ctx, r, a6AffinityKeys{}, "", "")
 	require.ErrorIs(t, err, errA6Plan)
 	obj, kind, err := p.pick(ctx, r, a6AffinityKeys{}, "73/33/43/53", "")
@@ -303,10 +317,11 @@ func TestA6NativeContinuityOverflowUsesStandbyCapacity(t *testing.T) {
 	raw["continuity_first"], raw["continuity_state"], raw["normal_merchant_cap"] = true, "degraded", .35
 	raw["merchant_cap"], raw["usable_forecast_per_hour"] = .75, 100.
 	raw["failovers"] = map[string]any{}
+	members := a6FixtureMap(t, raw, "members")
 	for i, capacity := range []float64{100, 25, 120} {
-		m := raw["members"].(map[string]any)[fmt.Sprint(rows[i].ID)].(map[string]any)
+		m := a6FixtureMap(t, members, fmt.Sprint(rows[i].ID))
 		m["capacity_per_hour"] = capacity
-		rows[i].Extra["a6_dispatch"].(map[string]any)["capacity_per_hour"] = capacity
+		a6FixtureMap(t, rows[i].Extra, "a6_dispatch")["capacity_per_hour"] = capacity
 	}
 	var commit a6Commit
 	require.True(t, a6Decode(raw, &commit))

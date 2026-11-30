@@ -18,13 +18,14 @@ func TestA6CloseStopsEstablishedAndFreshRequests(t *testing.T) {
 	bound, status, err := f.prepare(body, nil, 12)
 	require.NoError(t, err)
 	require.Zero(t, status)
-	channel := f.gateway.channelService.repo.(a6SessionChannel).channel
+	channel := f.channel(t)
 	raw, err := json.Marshal(channel.FeaturesConfig)
 	require.NoError(t, err)
 	var features map[string]any
 	require.NoError(t, json.Unmarshal(raw, &features))
-	config := features["a6_dispatch"].(map[string]any)
-	head := config["models"].(map[string]any)[f.route.model].(map[string]any)
+	config := a6FixtureMap(t, features, "a6_dispatch")
+	models := a6FixtureMap(t, config, "models")
+	head := a6FixtureMap(t, models, f.route.model)
 	head["enabled"] = false // Even a still feasible head cannot reopen a closed policy.
 	channel.FeaturesConfig = features
 	f.gateway.channelService.repo = a6SessionChannel{channel: channel}
@@ -79,22 +80,23 @@ func (repo a6RegistrationRepo) GetByID(_ context.Context, id int64) (*Channel, e
 func TestA6RegisteredChannelUsesCurrentOwnershipProtocolAndHealth(t *testing.T) {
 	srv := miniredis.RunT(t)
 	f := newA6ModelSessionFixture(t, srv, "Vendor-Model.Trial_2")
-	ch := f.gateway.channelService.repo.(a6SessionChannel).channel
+	ch := f.channel(t)
 	ch.ID, ch.GroupIDs = 64, []int64{71}
 	g := &Group{ID: 71, IsExclusive: true, Status: StatusActive, Platform: PlatformOpenAI, Description: "a6-procurement:v1", ModelAllowlist: GroupModelAllowlist{Enabled: true, Models: []string{f.route.model}}}
 	raw, err := json.Marshal(ch.FeaturesConfig)
 	require.NoError(t, err)
 	var features map[string]any
 	require.NoError(t, json.Unmarshal(raw, &features))
-	config := features["a6_dispatch"].(map[string]any)
-	head := config["models"].(map[string]any)[f.route.model].(map[string]any)
+	config := a6FixtureMap(t, features, "a6_dispatch")
+	models := a6FixtureMap(t, config, "models")
+	head := a6FixtureMap(t, models, f.route.model)
 	head["group_id"], head["protocol"], head["enabled"] = 71, "chat_completions", true
 	config["protocol"] = "chat_completions"
 	ch.FeaturesConfig = features
 	f.gateway.channelService.repo = a6RegistrationRepo{ch: &ch}
 	for i := range f.rows {
 		f.rows[i].GroupIDs = []int64{71}
-		f.rows[i].Extra["a6_pool"].(map[string]any)["protocol"] = "chat_completions"
+		a6FixtureMap(t, f.rows[i].Extra, "a6_pool")["protocol"] = "chat_completions"
 		f.rows[i].Extra["openai_responses_mode"] = "force_chat_completions"
 	}
 	check := func() (A6NativeRegistration, error) {
@@ -147,11 +149,11 @@ func TestA6RegisteredModelAlphabetAndLength(t *testing.T) {
 func TestA6RegisteredAccountCannotBeSelectedByStockGroup(t *testing.T) {
 	ctx := context.Background()
 	account := a6TestMember(92)
-	account.Extra["a6_pool"].(map[string]any)["protocol"] = "responses"
+	a6FixtureMap(t, account.Extra, "a6_pool")["protocol"] = "responses"
 	model := "gpt-6.2-astra"
 	require.False(t, isOpenAICompatibleAccountEligibleForRequestBeforeProfit(ctx, &account, PlatformOpenAI, model, false, OpenAIEndpointCapabilityResponses))
 	require.False(t, (&defaultOpenAIAccountScheduler{service: &OpenAIGatewayService{}}).isAccountRequestCompatible(ctx, &account, OpenAIAccountScheduleRequest{RequestedModel: model, Platform: PlatformOpenAI}))
 	account.Platform = PlatformAnthropic
-	account.Extra["a6_pool"].(map[string]any)["protocol"] = "messages"
+	a6FixtureMap(t, account.Extra, "a6_pool")["protocol"] = "messages"
 	require.False(t, (&GatewayService{}).isAccountSchedulableForModelSelection(ctx, &account, model))
 }

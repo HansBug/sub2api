@@ -20,18 +20,10 @@ func TestA6NativeChatSessionsUseOnlyTenantScopedBindings(t *testing.T) {
 	const model = "claude-haiku-5-5"
 	f := newA6ModelSessionFixture(t, miniredis.RunT(t), model)
 	for i := range f.rows {
-		f.rows[i].Extra["a6_pool"].(map[string]any)["protocol"] = "chat_completions"
+		a6FixtureMap(t, f.rows[i].Extra, "a6_pool")["protocol"] = "chat_completions"
 		f.rows[i].Extra["openai_responses_mode"] = "force_chat_completions"
 	}
-	channel := f.gateway.channelService.repo.(a6SessionChannel).channel
-	dispatch := channel.FeaturesConfig["a6_dispatch"].(map[string]any)
-	dispatch["protocol"] = "chat_completions"
-	heads := dispatch["models"].(map[string]a6Commit)
-	head := heads[model]
-	enabled := true
-	head.Protocol, head.Enabled = "chat_completions", &enabled
-	heads[model] = head
-	f.gateway.channelService.repo = a6SessionChannel{channel: channel}
+	f.registerProtocol(t, A6ProtocolChatCompletions)
 
 	const opening = `{"model":"claude-haiku-5-5","messages":[{"role":"system","content":"format"},{"role":"user","content":"first"}]}`
 	const continuation = `{"model":"claude-haiku-5-5","messages":[{"role":"system","content":"format"},{"role":"user","content":"first"},{"role":"assistant","content":"answer"},{"role":"user","content":"next"}]}`
@@ -44,7 +36,7 @@ func TestA6NativeChatSessionsUseOnlyTenantScopedBindings(t *testing.T) {
 		}
 		hash := f.gateway.GenerateSessionHash(c, []byte(body))
 		// A stock group-wide binding can belong to another key.
-		f.gateway.cache.(*schedulerTestGatewayCache).sessionBindings = map[string]int64{"openai:" + hash: 73}
+		f.stock.sessionBindings = map[string]int64{"openai:" + hash: 73}
 		status, err := f.gateway.PrepareA6NativeRoute(c.Request.Context(), c, model, []byte(body), hash)
 		return a6RouteFromContext(scope), status, err
 	}

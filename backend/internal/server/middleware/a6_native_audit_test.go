@@ -61,15 +61,24 @@ func a6AuditRead(t *testing.T, dir string) map[string]any {
 	require.NotContains(t, string(data), "private-fixture")
 	var row map[string]any
 	require.NoError(t, json.Unmarshal(data, &row))
-	begin, err := time.Parse(time.RFC3339Nano, row["ts"].(string))
+	ts, ok := row["ts"].(string)
+	require.True(t, ok, "audit timestamp must be a string")
+	begin, err := time.Parse(time.RFC3339Nano, ts)
 	require.NoError(t, err)
 	require.Equal(t, time.UTC, begin.Location())
-	end := begin.Add(time.Duration(row["duration_ms"].(float64) * float64(time.Millisecond)))
+	end := begin.Add(time.Duration(a6AuditMilliseconds(t, row, "duration_ms") * float64(time.Millisecond)))
 	require.Equal(t, end.UTC().Format("2006-01-02")+".jsonl", filepath.Base(paths[0]))
 	info, err := os.Stat(paths[0])
 	require.NoError(t, err)
 	require.Zero(t, info.Mode().Perm()&0o137)
 	return row
+}
+
+func a6AuditMilliseconds(t *testing.T, row map[string]any, key string) float64 {
+	t.Helper()
+	value, ok := row[key].(float64)
+	require.Truef(t, ok, "audit field %s must be a number", key)
+	return value
 }
 
 func TestA6NativeAuditStream(t *testing.T) {
@@ -104,9 +113,9 @@ func TestA6NativeAuditStream(t *testing.T) {
 	for key, want := range map[string]any{"source": "sub2_native", "model": "fixture-model", "plan_version": "plan-56", "route_kind": "affinity", "group_id": 2.0, "policy_channel_id": 1.0, "supplier_id": 17.0, "channel_id": 31.0, "listing_id": 63.0, "account_id": 21.0, "http_status": 200.0, "stream": true, "outcome": "success", "terminal": "response.completed", "input_tokens": 23.0, "output_tokens": 8.0, "cached_input_tokens": 7.0, "cache_creation_input_tokens": 0.0} {
 		require.Equal(t, want, row[key], key)
 	}
-	ttft := row["ttft_ms"].(float64)
+	ttft := a6AuditMilliseconds(t, row, "ttft_ms")
 	require.GreaterOrEqual(t, ttft, 14.0)
-	require.GreaterOrEqual(t, row["duration_ms"].(float64)-ttft, 14.0)
+	require.GreaterOrEqual(t, a6AuditMilliseconds(t, row, "duration_ms")-ttft, 14.0)
 }
 
 func TestA6NativeAuditOutcomes(t *testing.T) {

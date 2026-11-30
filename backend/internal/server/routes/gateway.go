@@ -204,6 +204,9 @@ func RegisterGatewayRoutes(
 	gateway.Use(gin.HandlerFunc(apiKeyAuth))
 	gateway.GET("/sub2api/billing", h.Gateway.KeyBillingInfo)
 	gateway.Use(groupModelAllowlist)
+	gateway.Use(rejectConflictingFields)
+	gateway.Use(compositeTarget)
+	gateway.Use(requireGroupAnthropic)
 	nativeAudit := middleware.A6NativeAudit()
 	gateway.Use(func(c *gin.Context) {
 		if service.HasA6AccountRoute(c.Request.Context()) {
@@ -212,9 +215,6 @@ func RegisterGatewayRoutes(
 		}
 		c.Next()
 	})
-	gateway.Use(rejectConflictingFields)
-	gateway.Use(compositeTarget)
-	gateway.Use(requireGroupAnthropic)
 	{
 		// /v1/messages: auto-route based on group platform
 		gateway.POST("/messages", func(c *gin.Context) {

@@ -6,7 +6,7 @@ import pathlib
 import sys
 from decimal import Decimal
 
-from catalog import LEGACY, PRODUCTS
+from catalog import CHAT, LEGACY, MESSAGES, PRODUCTS, RESPONSES
 
 
 def reconcile(client, database, trace):
@@ -32,6 +32,13 @@ def reconcile(client, database, trace):
            [len(database["dedup"]), len(dedup), len(paid)])
     verify(len(paid) == len(usage), "one native usage row per success", [len(paid), len(usage)])
     verify(set(audit).issubset(observed), "audit request IDs appear on downstream responses", len(set(audit) - observed.keys()))
+    if client["mode"] == "publisher":
+        paid_models = {row["scope"] for row in paid}
+        verify({RESPONSES.model, CHAT.model, MESSAGES.model} <= paid_models, "all three published models served a customer",
+               sorted(paid_models))
+    if client["mode"] == "publisher-baseline":
+        verify(not rows and not trace and not usage and not dedup, "incompatible gateway has zero purchases and charges",
+               [len(rows), len(trace), len(usage), len(dedup)])
 
     for request in rows:
         rid = request["rid"]

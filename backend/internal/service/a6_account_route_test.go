@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -51,7 +52,18 @@ func TestA6AccountRouteSelectsOnlyChosenNativeID(t *testing.T) {
 	_, ok = gateway.RefreshA6AccountForForward(ctx, &original)
 	require.False(t, ok)
 	for _, mutate := range []func(*Account){
-		func(a *Account) { a.Concurrency = -1 }, func(a *Account) { a.Status = "inactive" }, func(a *Account) { a.Schedulable = false }, func(a *Account) { a.GroupIDs = nil }, func(a *Account) { a.GroupIDs = []int64{3} }, func(a *Account) { a.GroupIDs = []int64{2, 3} }, func(a *Account) { a.Extra["a6_dispatch"].(map[string]any)["state"] = "excluded" }, func(a *Account) { a.Extra["a6_pool"].(map[string]any)["model"] = "wrong" }, func(a *Account) { a.Credentials["model_mapping"] = map[string]any{model: "other"} }, func(a *Account) { a.Extra["quota_limit"] = 1.; a.Extra["quota_used"] = 1. }, func(a *Account) { a.Type = AccountTypeOAuth }, func(a *Account) { a.Extra["openai_ws_force_http"] = false },
+		func(a *Account) { a.Concurrency = -1 },
+		func(a *Account) { a.Status = "inactive" },
+		func(a *Account) { a.Schedulable = false },
+		func(a *Account) { a.GroupIDs = nil },
+		func(a *Account) { a.GroupIDs = []int64{3} },
+		func(a *Account) { a.GroupIDs = []int64{2, 3} },
+		func(a *Account) { a6FixtureMap(t, a.Extra, "a6_dispatch")["state"] = "excluded" },
+		func(a *Account) { a6FixtureMap(t, a.Extra, "a6_pool")["model"] = "wrong" },
+		func(a *Account) { a.Credentials["model_mapping"] = map[string]any{model: "other"} },
+		func(a *Account) { a.Extra["quota_limit"], a.Extra["quota_used"] = 1., 1. },
+		func(a *Account) { a.Type = AccountTypeOAuth },
+		func(a *Account) { a.Extra["openai_ws_force_http"] = false },
 	} {
 		accounts[1] = a6TestMember(72)
 		mutate(&accounts[1])
@@ -86,7 +98,7 @@ func TestA6AccountRouteTransportBeforeAndAfterSpend(t *testing.T) {
 		require.NoError(t, err)
 		res, err := gateway.doOpenAIUpstream(req, "", account)
 		require.NoError(t, err)
-		defer res.Body.Close()
+		require.NoError(t, res.Body.Close())
 		return res.StatusCode
 	}
 	ctx := WithA6ResponsesAttempt(withA6TestRoute(context.Background(), 2, 72, model))
@@ -121,12 +133,12 @@ func TestA6AccountRouteConcurrentTransportAttempts(t *testing.T) {
 				if pass.Header.Get("X-A6-Route-Group") == "" && pass.GetBody == nil && HTTPUpstreamRedirectsDisabled(pass.Context()) {
 					authorized.Add(1)
 				}
-				pass.Body.Close()
+				assert.NoError(t, pass.Body.Close())
 			} else if block != nil {
 				if block.StatusCode == http.StatusConflict {
 					refused.Add(1)
 				}
-				block.Body.Close()
+				assert.NoError(t, block.Body.Close())
 			}
 		}()
 	}

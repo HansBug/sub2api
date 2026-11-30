@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: HansBug/a6-dispatch-console
-          ref: b3189b8d0e1164775803d41a0c8703c19225f597
+          ref: 00eb6104ffa840a4a546764d0d07a06aacd3f198
           path: .contract-console
           persist-credentials: false
       - name: Publish, close and reopen three pools through the native admin API

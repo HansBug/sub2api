@@ -8,12 +8,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -25,17 +23,9 @@ func TestA6NativeMessagesDoesNotInheritUnownedStockSession(t *testing.T) {
 		a.Platform = PlatformAnthropic
 		a.Credentials["base_url"] = "https://api.a6api.vip"
 		a.Extra["anthropic_passthrough"] = true
-		a.Extra["a6_pool"].(map[string]any)["protocol"] = A6ProtocolMessages
+		a6FixtureMap(t, a.Extra, "a6_pool")["protocol"] = A6ProtocolMessages
 	}
-	channel := f.gateway.channelService.repo.(a6SessionChannel).channel
-	dispatch := channel.FeaturesConfig["a6_dispatch"].(map[string]any)
-	dispatch["protocol"] = A6ProtocolMessages
-	heads := dispatch["models"].(map[string]a6Commit)
-	head := heads[model]
-	enabled := true
-	head.Protocol, head.Enabled = A6ProtocolMessages, &enabled
-	heads[model] = head
-	f.gateway.channelService.repo = a6SessionChannel{channel: channel}
+	f.registerProtocol(t, A6ProtocolMessages)
 
 	group := &Group{ID: f.route.groupID, Platform: PlatformAnthropic, Status: StatusActive, Hydrated: true}
 	stock := &GatewayService{}
@@ -67,12 +57,10 @@ func TestA6NativeMessagesDoesNotInheritUnownedStockSession(t *testing.T) {
 }
 
 func TestA6NativeMessagesWeightsOnlyNewConversations(t *testing.T) {
-	r, commit, rows := a6NativeFixture()
-	plan, err := new(OpenAIGatewayService).a6CompilePlan(context.Background(), r, commit, rows, time.Now())
+	f := newA6SessionFixture(t, miniredis.RunT(t))
+	r := f.route
+	plan, err := f.gateway.a6EffectivePlan(context.Background(), r)
 	require.NoError(t, err)
-	redisServer := miniredis.RunT(t)
-	r.cache = redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
-	t.Cleanup(func() { _ = r.cache.Close() })
 	pick := func(headerName, id, body string) (int64, string) {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)

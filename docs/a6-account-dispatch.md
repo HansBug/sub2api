@@ -10,6 +10,8 @@ The client calls Sub2API with its downstream key and the public model ID. Each m
 
 Each registered group has an exact-model entitlement and a dedicated channel. The operator's controller marks its group with `a6-procurement:v1` in the group description and commits the same protocol at the channel, model and account. It publishes the model's availability in `features_config.a6_dispatch.models[model].enabled`. Closing stops new requests and later continuation requests. A stream already forwarded can finish. Group and channel IDs come from the native instance and can differ for every model.
 
+The protected `GET /api/v1/admin/groups/{id}` response includes `a6_procurement_gate_version: 1`. The running binary supplies this value for both ordinary and registered groups. A controller can check it before purchasing a credential or changing an account. In a deployment with multiple gateway replicas, upgrade each serving replica before enabling publication.
+
 ## Build and configure
 
 Build the fork from its source checkout, then select that image in the upstream deployment of your choice.

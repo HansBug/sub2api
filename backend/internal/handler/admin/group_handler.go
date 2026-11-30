@@ -589,6 +589,14 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 	response.Success(c, outGroups)
 }
 
+// A controller must verify the running gateway before relying on an admin
+// channel write. Older gateways can store the same JSON without enforcing it.
+const a6ProcurementGateVersion = 1
+
+type groupRuntimeCapabilities struct {
+	A6ProcurementGateVersion int `json:"a6_procurement_gate_version"`
+}
+
 // GetByID handles getting a group by ID
 // GET /api/v1/admin/groups/:id
 func (h *GroupHandler) GetByID(c *gin.Context) {
@@ -607,11 +615,19 @@ func (h *GroupHandler) GetByID(c *gin.Context) {
 		return
 	}
 
+	c.Header("Cache-Control", "private, no-store")
+	capabilities := groupRuntimeCapabilities{A6ProcurementGateVersion: a6ProcurementGateVersion}
 	if h.isSimpleMode() {
-		response.Success(c, groupForSimpleMode(group))
+		response.Success(c, struct {
+			*simpleModeGroupResponse
+			groupRuntimeCapabilities
+		}{groupForSimpleMode(group), capabilities})
 		return
 	}
-	response.Success(c, dto.GroupFromServiceAdmin(group))
+	response.Success(c, struct {
+		*dto.AdminGroup
+		groupRuntimeCapabilities
+	}{dto.GroupFromServiceAdmin(group), capabilities})
 }
 
 // GetGroupModelAllowlistCandidates handles getting candidate model IDs for the group model allowlist.

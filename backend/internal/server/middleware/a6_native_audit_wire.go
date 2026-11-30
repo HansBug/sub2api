@@ -244,11 +244,13 @@ func (p *a6WireJSON) endString() {
 
 func (p *a6WireJSON) stringByte(ch byte) {
 	if p.hex > 0 {
-		if !(ch >= '0' && ch <= '9' || ch >= 'a' && ch <= 'f' || ch >= 'A' && ch <= 'F') {
+		switch {
+		case ch >= '0' && ch <= '9', ch >= 'a' && ch <= 'f', ch >= 'A' && ch <= 'F':
+			p.hex--
+		default:
 			p.bad = true
 			return
 		}
-		p.hex--
 	} else if p.escaped {
 		p.escaped = false
 		switch ch {

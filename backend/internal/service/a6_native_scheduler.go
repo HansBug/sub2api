@@ -15,65 +15,12 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/a6cache"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	"github.com/tidwall/gjson"
 )
 
 const a6PinTTL = 30 * 24 * time.Hour
-
-// Resolve all requested bindings and advance smooth weighted round-robin in the same Redis operation.
-// A waiting or continuing session never consumes a second first-dispatch turn.
-var a6PickScript = redis.NewScript(`
-local allowed=cjson.decode(ARGV[1])
-local weights=cjson.decode(ARGV[2])
-local owner=ARGV[3]
-local modes=ARGV[4]
-local ttl=tonumber(ARGV[5])
-local pins=string.len(modes)
-for i=2,1+pins do
-  local value=redis.call('GET',KEYS[i])
-  local imported=redis.call('GET',KEYS[i+pins])
-  if value and imported and value~=imported then return {'conflict',''} end
-  value=value or imported
-  if value then
-    if owner~='' and owner~=value then return {'conflict',''} end
-    owner=value
-  elseif string.sub(modes,i-1,i-1)=='r' then return {'unknown',''} end
-end
-local kind='affinity'
--- Native continuation records are authoritative. A computed session or stock
--- account is only a routing preference and must still be eligible in this plan.
-local softKey=KEYS[2+2*pins]
-if owner=='' and softKey then
-  local candidate=redis.call('GET',softKey)
-  if candidate and allowed[candidate] then owner=candidate end
-end
-if owner=='' and allowed[ARGV[6]] then owner=ARGV[6] end
-if owner~='' then
-  if not allowed[owner] then return {'unavailable',''} end
-else
-  kind='new'
-  local total=0
-  local best=nil
-  for _,entry in ipairs(weights) do
-    local candidate=entry[1]
-    local weight=tonumber(entry[2])
-    local score=tonumber(redis.call('HGET',KEYS[1],candidate) or '0')+weight
-    total=total+weight
-    redis.call('HSET',KEYS[1],candidate,string.format('%.17g',score))
-    if best==nil or score>best then owner=candidate; best=score end
-  end
-  if owner=='' then return {'unavailable',''} end
-  redis.call('HSET',KEYS[1],owner,string.format('%.17g',best-total))
-  redis.call('EXPIRE',KEYS[1],86400)
-end
-for i=2,1+pins do
-  if string.sub(modes,i-1,i-1)~='p' then redis.call('SET',KEYS[i],owner,'EX',ttl) end
-end
-if softKey then redis.call('SET',softKey,owner,'EX',ARGV[7]) end
-return {kind,owner}
-`)
 
 func a6Digest(parts ...string) string {
 	buf, _ := json.Marshal(parts)
@@ -90,7 +37,7 @@ func a6LegacyDigest(parts ...string) string {
 	var ascii strings.Builder
 	for _, ch := range strings.TrimSuffix(buf.String(), "\n") {
 		if ch < 127 {
-			ascii.WriteRune(ch)
+			_, _ = ascii.WriteRune(ch)
 		} else {
 			for _, u := range utf16.Encode([]rune{ch}) {
 				fmt.Fprintf(&ascii, "\\u%04x", u)
@@ -125,21 +72,21 @@ func (s *OpenAIGatewayService) a6Prior(ctx context.Context, r *a6AccountRoute, p
 		return "", 0, errA6Continuity
 	}
 	for _, key := range []string{r.pinKey("response", previous), r.legacyKey("response", previous)} {
-		pin, e := r.cache.Get(ctx, key).Result()
-		if e == nil {
+		pin, found, err := r.cache.LookupOwner(ctx, key)
+		if err != nil {
+			return "", 0, errA6Plan
+		}
+		if found {
 			if pin == "" || pin == "!" {
 				return "", 0, errA6Continuity
 			}
 			return pin, 0, nil
 		}
-		if !errors.Is(e, redis.Nil) {
-			return "", 0, errA6Plan
-		}
 	}
 	// Preserve responses bound by the preceding native release. Require both trusted identities.
 	store := s.getOpenAIWSStateStore()
 	uid, kid, found, e := store.GetHTTPResponseOwner(ctx, r.groupID, previous)
-	if errors.Is(e, ErrStickySessionNotFound) || errors.Is(e, redis.Nil) {
+	if errors.Is(e, ErrStickySessionNotFound) || a6cache.IsMissing(e) {
 		return "", 0, errA6Continuity
 	}
 	if e != nil {
@@ -149,7 +96,7 @@ func (s *OpenAIGatewayService) a6Prior(ctx context.Context, r *a6AccountRoute, p
 		return "", 0, errA6Continuity
 	}
 	aid, e := store.GetResponseAccount(ctx, r.groupID, previous)
-	if errors.Is(e, ErrStickySessionNotFound) || errors.Is(e, redis.Nil) {
+	if errors.Is(e, ErrStickySessionNotFound) || a6cache.IsMissing(e) {
 		return "", 0, errA6Continuity
 	}
 	if e != nil {
@@ -245,21 +192,19 @@ func (p *a6Plan) pick(ctx context.Context, r *a6AccountRoute, keys a6AffinityKey
 	rawWeights, _ := json.Marshal(weights)
 	allowed, _ := json.Marshal(p.allowed)
 	state := r.prefix() + "scores:" + a6Digest(r.model, p.revision, string(rawWeights))
-	redisKeys := append([]string{state}, keys.keys...)
-	redisKeys = append(redisKeys, keys.legacy...)
-	if keys.softKey != "" {
-		redisKeys = append(redisKeys, keys.softKey)
-	}
-	reply, err := a6PickScript.Run(ctx, r.cache, redisKeys, string(allowed), string(rawWeights), owner, keys.modes,
-		int64(a6PinTTL/time.Second), preferred, int64(keys.softTTL/time.Second)).StringSlice()
-	if err != nil || len(reply) != 2 {
+	kind, selected, err := r.cache.Pick(ctx, a6cache.PickRequest{
+		ScoreKey: state, Pins: keys.keys, LegacyPins: keys.legacy, SoftKey: keys.softKey,
+		AllowedJSON: string(allowed), WeightsJSON: string(rawWeights),
+		Owner: owner, Modes: keys.modes, PinTTL: a6PinTTL, Preferred: preferred, SoftTTL: keys.softTTL,
+	})
+	if err != nil {
 		return a6NativeMember{}, "", errA6Plan
 	}
-	switch reply[0] {
+	switch kind {
 	case "new", "affinity":
-		member, ok := p.members[reply[1]]
-		if ok && p.allowed[reply[1]] {
-			return member, reply[0], nil
+		member, ok := p.members[selected]
+		if ok && p.allowed[selected] {
+			return member, kind, nil
 		}
 	case "unknown", "conflict":
 		return a6NativeMember{}, "", errA6Continuity
@@ -364,15 +309,6 @@ func observeA6Conversation(ctx context.Context, body []byte) {
 	}
 }
 
-var a6RememberScript = redis.NewScript(`
-for _,key in ipairs(KEYS) do
-  local old=redis.call('GET',key)
-  if old and old~=ARGV[1] then redis.call('SET',key,'!','EX',ARGV[2])
-  else redis.call('SET',key,ARGV[1],'EX',ARGV[2]) end
-end
-return 1
-`)
-
 func rememberA6Response(ctx context.Context, responseID string) {
 	r := a6RouteFromContext(ctx)
 	if r == nil || r.cache == nil || r.owner == "" {
@@ -388,6 +324,6 @@ func rememberA6Response(ctx context.Context, responseID string) {
 	if len(keys) > 0 {
 		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
-		_ = a6RememberScript.Run(save, r.cache, keys, r.owner, int64(a6PinTTL/time.Second)).Err()
+		_ = r.cache.RememberOwner(save, keys, r.owner, a6PinTTL)
 	}
 }

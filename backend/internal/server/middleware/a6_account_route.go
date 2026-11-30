@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/a6cache"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
@@ -38,7 +39,8 @@ func a6RouteError(c *gin.Context, status int, code, message string) {
 }
 
 // Route identity is determined by the native database and scheduler. Reject reserved fields before logging.
-func A6NativeIngress(cache *redis.Client) gin.HandlerFunc {
+func A6NativeIngress(client *redis.Client) gin.HandlerFunc {
+	cache := a6cache.New(client)
 	return func(c *gin.Context) {
 		hint := false
 		for key := range c.Request.Header {
@@ -131,7 +133,7 @@ func A6NativeGroupAdmission(next gin.HandlerFunc, resolve a6RegistrationResolver
 			return
 		}
 		value, _ := c.Get(a6NativeCacheKey)
-		cache, _ := value.(*redis.Client)
+		cache, _ := value.(*a6cache.Store)
 		if cache == nil || key.UserID <= 0 || key.ID <= 0 {
 			a6RouteError(c, http.StatusServiceUnavailable, "a6_scheduler_unavailable", "Native account scheduling is unavailable.")
 			return

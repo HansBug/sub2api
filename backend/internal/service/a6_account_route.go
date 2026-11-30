@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 
-	"github.com/redis/go-redis/v9"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/a6cache"
 )
 
 type a6AccountRouteKey struct{}
@@ -14,11 +14,11 @@ type a6AccountRoute struct {
 	legacyScope                                           string
 	groupID, accountID, policyChannelID, userID, apiKeyID int64
 	model, revision, kind, owner, conversation            string
-	cache                                                 *redis.Client
+	cache                                                 *a6cache.Store
 }
 
 // WithA6NativeScope records the authenticated subscriber and native group. Native policy selection fills the account.
-func WithA6NativeScope(ctx context.Context, group, channel, user, key int64, model string, cache *redis.Client, credential string) context.Context {
+func WithA6NativeScope(ctx context.Context, group, channel, user, key int64, model string, cache *a6cache.Store, credential string) context.Context {
 	r := &a6AccountRoute{protocol: A6ProtocolResponses, groupID: group, policyChannelID: channel, userID: user, apiKeyID: key, model: model, cache: cache}
 	if credential != "" {
 		r.legacyScope = a6LegacyDigest(credential, model)
@@ -27,7 +27,7 @@ func WithA6NativeScope(ctx context.Context, group, channel, user, key int64, mod
 }
 
 // WithA6NativeProtocolScope records an explicit registration after the native API-key group and channel have been verified.
-func WithA6NativeProtocolScope(ctx context.Context, group, channel, user, key int64, model, protocol string, cache *redis.Client, credential string) context.Context {
+func WithA6NativeProtocolScope(ctx context.Context, group, channel, user, key int64, model, protocol string, cache *a6cache.Store, credential string) context.Context {
 	ctx = WithA6NativeScope(ctx, group, channel, user, key, model, cache, credential)
 	r := a6RouteFromContext(ctx)
 	r.registered, r.protocol = true, protocol

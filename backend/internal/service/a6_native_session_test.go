@@ -10,9 +10,10 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/a6cache"
+	"github.com/Wei-Shaw/sub2api/internal/testutil/redisfixture"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,6 +41,7 @@ type a6SessionFixture struct {
 	gateway *OpenAIGatewayService
 	route   *a6AccountRoute
 	rows    []Account
+	stock   *schedulerTestGatewayCache
 }
 
 func newA6SessionFixture(t *testing.T, server *miniredis.Miniredis) *a6SessionFixture {
@@ -51,23 +53,44 @@ func newA6ModelSessionFixture(t *testing.T, server *miniredis.Miniredis, model s
 	r, commit, rows := a6NativeFixture()
 	r.model = model
 	for i := range rows {
-		rows[i].Extra["a6_pool"].(map[string]any)["model"] = model
-		rows[i].Extra["a6_dispatch"].(map[string]any)["model"] = model
+		a6FixtureMap(t, rows[i].Extra, "a6_pool")["model"] = model
+		a6FixtureMap(t, rows[i].Extra, "a6_dispatch")["model"] = model
 		rows[i].Credentials["model_mapping"] = map[string]any{model: model}
 	}
-	r.cache = redis.NewClient(&redis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = r.cache.Close() })
+	r.cache = a6cache.New(redisfixture.NewClient(t, server))
 	channel := Channel{
 		ID: r.policyChannelID, Status: StatusActive, GroupIDs: []int64{r.groupID}, BillingModelSource: BillingModelSourceUpstream,
 		FeaturesConfig: map[string]any{"a6_dispatch": map[string]any{"version": 1, "models": map[string]a6Commit{r.model: commit}}},
 	}
 	channels := &ChannelService{repo: a6SessionChannel{channel: channel}}
 	channels.cache.Store(populateChannelCache([]Channel{channel}, map[int64]string{r.groupID: PlatformOpenAI}))
+	stock := &schedulerTestGatewayCache{}
 	gateway := &OpenAIGatewayService{
 		cfg: &config.Config{}, accountRepo: a6SessionAccounts{schedulerTestOpenAIAccountRepo{accounts: rows}},
-		channelService: channels, cache: &schedulerTestGatewayCache{},
+		channelService: channels, cache: stock,
 	}
-	return &a6SessionFixture{gateway: gateway, route: r, rows: rows}
+	return &a6SessionFixture{gateway: gateway, route: r, rows: rows, stock: stock}
+}
+
+func (f *a6SessionFixture) channel(t *testing.T) Channel {
+	t.Helper()
+	channel, err := f.gateway.channelService.repo.GetByID(context.Background(), f.route.policyChannelID)
+	require.NoError(t, err)
+	return *channel
+}
+
+func (f *a6SessionFixture) registerProtocol(t *testing.T, protocol string) {
+	t.Helper()
+	channel := f.channel(t)
+	dispatch := a6FixtureMap(t, channel.FeaturesConfig, "a6_dispatch")
+	dispatch["protocol"] = protocol
+	heads, ok := dispatch["models"].(map[string]a6Commit)
+	require.True(t, ok)
+	head := heads[f.route.model]
+	enabled := true
+	head.Protocol, head.Enabled = protocol, &enabled
+	heads[f.route.model] = head
+	f.gateway.channelService.repo = a6SessionChannel{channel: channel}
 }
 
 func (f *a6SessionFixture) request(body string, headers http.Header, apiKeyID int64) (*gin.Context, string) {
@@ -168,7 +191,7 @@ func TestA6NativeAdoptsEligibleStockSession(t *testing.T) {
 			f := newA6SessionFixture(t, miniredis.RunT(t))
 			f.gateway.cfg.Gateway.OpenAIWS.SessionHashReadOldFallback = tc.readLegacy
 			c, hash := f.request(tc.body, tc.header, f.route.apiKeyID)
-			cache := f.gateway.cache.(*schedulerTestGatewayCache)
+			cache := f.stock
 			cache.sessionBindings = map[string]int64{
 				"openai:" + hash: tc.currentID, "openai:" + openAILegacySessionHashFromContext(c.Request.Context()): tc.legacyID,
 			}
@@ -192,16 +215,18 @@ func TestA6NativeAdoptsEligibleStockSession(t *testing.T) {
 }
 
 func TestA6NativeStrongContinuityAndSharedCacheKey(t *testing.T) {
-	f := newA6SessionFixture(t, miniredis.RunT(t))
+	server := miniredis.RunT(t)
+	f := newA6SessionFixture(t, server)
 	const shared = `{"prompt_cache_key":"shared","input":"hello"}`
 	const other = "73/33/43/53"
 	key := f.route.apiKeyID
-	ctx := context.Background()
 	r, _, err := f.prepare(shared, nil, key)
 	require.NoError(t, err)
 	require.Equal(t, int64(71), r.accountID)
 	for _, kind := range []string{"response", "conversation"} {
-		require.NoError(t, f.route.cache.Set(ctx, f.route.pinKey(kind, "known"), other, time.Hour).Err())
+		pin := f.route.pinKey(kind, "known")
+		require.NoError(t, server.Set(pin, other))
+		server.SetTTL(pin, time.Hour)
 	}
 	header := http.Header{"Session-Id": {"independent-thread"}}
 	r, _, err = f.prepare(shared, header, key)
@@ -224,7 +249,7 @@ func TestA6NativeStrongContinuityAndSharedCacheKey(t *testing.T) {
 	// only authoritative for its own chain, including when the slot had to wait.
 	const turn = `{"previous_response_id":"known","prompt_cache_key":"shared"}`
 	c, stockHash := f.request(turn, nil, key)
-	f.gateway.cache.(*schedulerTestGatewayCache).sessionBindings = map[string]int64{"openai:" + stockHash: 71}
+	f.stock.sessionBindings = map[string]int64{"openai:" + stockHash: 71}
 	_, err = f.gateway.PrepareA6NativeRoute(c.Request.Context(), c, f.route.model, []byte(turn), stockHash)
 	require.NoError(t, err)
 	require.NoError(t, f.gateway.BindStickySessionAfterProfitAdmission(c.Request.Context(), &f.route.groupID, stockHash, 73))
@@ -234,7 +259,7 @@ func TestA6NativeStrongContinuityAndSharedCacheKey(t *testing.T) {
 
 	// A group-scoped scheduling hint cannot satisfy a hard identifier.
 	_, hash := f.request(shared, nil, key)
-	f.gateway.cache.(*schedulerTestGatewayCache).sessionBindings = map[string]int64{"openai:" + hash: 73}
+	f.stock.sessionBindings = map[string]int64{"openai:" + hash: 73}
 	for _, tc := range []struct {
 		body    string
 		headers http.Header
@@ -323,7 +348,7 @@ func TestA6NativeSlotAdmissionPreservesStockMigration(t *testing.T) {
 			if oldFormat {
 				stockHash = openAILegacySessionHashFromContext(c.Request.Context())
 			}
-			cache := f.gateway.cache.(*schedulerTestGatewayCache)
+			cache := f.stock
 			cache.sessionBindings = map[string]int64{"openai:" + stockHash: 73}
 			for _, apiKeyID := range []int64{key, key + 1} {
 				c, hash := f.request(body, nil, apiKeyID)
@@ -344,7 +369,7 @@ func TestA6NativeGuardianUsesEligibleStockParent(t *testing.T) {
 	f := newA6ModelSessionFixture(t, miniredis.RunT(t), codexAutoReviewModel)
 	const parent, child = "parent", "review-session"
 	key := f.route.apiKeyID
-	cache := f.gateway.cache.(*schedulerTestGatewayCache)
+	cache := f.stock
 	cache.sessionBindings = map[string]int64{
 		"openai:" + DeriveSessionHashFromSeed(parent): 73,
 		"openai:" + DeriveSessionHashFromSeed(child):  72,

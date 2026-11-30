@@ -12,7 +12,11 @@ import (
 func TestA6NotesSingleColumnWrite(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
-	defer db.Close()
+	t.Cleanup(func() {
+		mock.ExpectClose()
+		require.NoError(t, db.Close())
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 	repo := newAccountRepositoryWithSQL(nil, db, nil)
 	notes, ok := any(repo).(interface {
 		UpdateNotes(context.Context, int64, *string) error
@@ -24,5 +28,4 @@ func TestA6NotesSingleColumnWrite(t *testing.T) {
 	require.NoError(t, notes.UpdateNotes(context.Background(), 7, &note))
 	mock.ExpectExec(query).WithArgs(nil, int64(8)).WillReturnResult(sqlmock.NewResult(0, 0))
 	require.ErrorIs(t, notes.UpdateNotes(context.Background(), 8, nil), service.ErrAccountNotFound)
-	require.NoError(t, mock.ExpectationsWereMet())
 }

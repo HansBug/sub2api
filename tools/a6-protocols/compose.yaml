@@ -25,9 +25,9 @@ services:
     environment:
       A6_NATIVE_AUDIT_DIR: /app/data/protocol-test-audit
     healthcheck:
-      test: [CMD, curl, -fsS, http://localhost:8080/health]
+      test: [CMD, wget, -q, -T, '5', -O, /dev/null, http://127.0.0.1:8080/health]
       interval: 2s
-      timeout: 3s
+      timeout: 6s
       retries: 100
 networks:
   default:

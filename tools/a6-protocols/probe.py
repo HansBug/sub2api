@@ -345,7 +345,26 @@ class Probe:
         for product in (RESPONSES, CHAT, MESSAGES):
             self.case(product.protocol + "_upstream_failure", self.upstream_failure, product)
 
+    def gate_version(self):
+        # The throwaway gateway bootstraps one ordinary group before any fixture publication.
+        groups = {"ordinary": self.scopes[PLAIN].group if PLAIN in self.scopes else 1}
+        if RESPONSES in self.scopes:
+            groups["managed"] = self.scopes[RESPONSES].group
+        versions = {}
+        for kind, group_id in groups.items():
+            group = self.admin.manage("GET", f"/groups/{group_id}")
+            check((group.get("description") == "a6-procurement:v1") == (kind == "managed"),
+                  f"native {kind} group fixture")
+            version = group.get("a6_procurement_gate_version")
+            if self.mode in ("baseline", "publisher-baseline"):
+                check("a6_procurement_gate_version" not in group, "old image unexpectedly advertises the native gate")
+            else:
+                check(type(version) is int and version == 1, f"{kind} group GET returned native gate version {version!r}")
+            versions[kind] = version
+        return versions
+
     def report(self):
+        self.case("native_admin_procurement_gate_version", self.gate_version)
         check(sum(r["posts"] for r in self.requests) == len(records()), "all TLS attempts counted")
         return {"mode": self.mode, "image_id": os.environ["FIXTURE_IMAGE_ID"],
                 "binary_sha256": os.environ["FIXTURE_BINARY_SHA256"],

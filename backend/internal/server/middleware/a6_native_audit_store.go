@@ -83,7 +83,7 @@ func a6OpenSegment(dirfd int, name string) (*os.File, int64, error) {
 // The directory is the writer lock. Concurrent native instances can open the
 // same local volume. Append uses one write, never renames an active file, and
 // removes only regular segments in the native namespace.
-func (s *a6AuditSink) append(end time.Time, row a6AuditRecord) error {
+func (s *a6AuditSink) append(end time.Time, row a6AuditRecord) (err error) {
 	data, err := json.Marshal(row)
 	if err != nil {
 		return err
@@ -97,7 +97,11 @@ func (s *a6AuditSink) append(end time.Time, row a6AuditRecord) error {
 		return err
 	}
 	dir := os.NewFile(uintptr(dirfd), s.dir)
-	defer dir.Close()
+	defer func() {
+		if closeErr := dir.Close(); err == nil {
+			err = closeErr
+		}
+	}()
 	if err = unix.Flock(dirfd, unix.LOCK_EX); err != nil {
 		return err
 	}
