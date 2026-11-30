@@ -169,6 +169,10 @@ func TestA6NativeRedisWeightedAffinity(t *testing.T) {
 	}
 	wg.Wait()
 	require.Equal(t, map[int64]int{11: 90, 22: 30}, counts)
+	scores := server.Keys()
+	require.Len(t, scores, 1)
+	require.True(t, strings.HasPrefix(scores[0], "a6:native:{2-1}:scores:"))
+	require.Equal(t, 24*time.Hour, server.TTL(scores[0]))
 	sticky := a6AffinityKeys{keys: []string{r.pinKey("session", "same")}, legacy: []string{r.legacyKey("session", "same")}, modes: "s"}
 	counts = map[int64]int{}
 	modes = map[string]int{}
@@ -181,6 +185,7 @@ func TestA6NativeRedisWeightedAffinity(t *testing.T) {
 	require.Equal(t, map[string]int{"new": 1, "affinity": 31}, modes)
 	owner, err := server.Get(sticky.keys[0])
 	require.NoError(t, err)
+	require.Equal(t, 30*24*time.Hour, server.TTL(sticky.keys[0]))
 	delete(p.allowed, owner)
 	_, _, err = p.pick(ctx, r, sticky, "", "")
 	require.ErrorIs(t, err, errA6Plan)

@@ -223,10 +223,15 @@ func TestA6NativeStrongContinuityAndSharedCacheKey(t *testing.T) {
 	r, _, err := f.prepare(shared, nil, key)
 	require.NoError(t, err)
 	require.Equal(t, int64(71), r.accountID)
+	prior := *f.route
+	prior.owner, prior.conversation = other, "known"
+	rememberA6Response(context.WithValue(context.Background(), a6AccountRouteKey{}, &prior), "known")
 	for _, kind := range []string{"response", "conversation"} {
 		pin := f.route.pinKey(kind, "known")
-		require.NoError(t, server.Set(pin, other))
-		server.SetTTL(pin, time.Hour)
+		owner, err := server.Get(pin)
+		require.NoError(t, err)
+		require.Equal(t, other, owner)
+		require.Equal(t, 30*24*time.Hour, server.TTL(pin))
 	}
 	header := http.Header{"Session-Id": {"independent-thread"}}
 	r, _, err = f.prepare(shared, header, key)
