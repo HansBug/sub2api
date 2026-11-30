@@ -98,6 +98,7 @@ func mustCreateGroup(t *testing.T, client *dbent.Client, g *service.Group) *serv
 		SetProfitControlEnabled(g.ProfitControlEnabled).
 		SetProfitMinMargin(g.ProfitMinMargin).
 		SetProfitSafetyBuffer(g.ProfitSafetyBuffer).
+		SetRequireOauthOnly(g.RequireOAuthOnly).
 		SetRequirePrivacySet(g.RequirePrivacySet)
 	if g.Description != "" {
 		create.SetDescription(g.Description)
