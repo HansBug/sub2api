@@ -188,6 +188,23 @@ describe('admin AccountsView lite account list', () => {
     vi.restoreAllMocks()
   })
 
+  it('loads a native managed-name link with its group and marks the exact result ID', async () => {
+    window.history.replaceState({}, '', '/admin/accounts?search=A6%20S104&group=2')
+    localStorage.setItem('account-filter-values', JSON.stringify({ platform: 'anthropic', status: 'inactive' }))
+    listAccounts.mockResolvedValue({ items: [{ ...listRow, name: 'A6 S104', group_ids: [2] },
+      { ...listRow, id: 99, name: 'A6 S1040', group_ids: [2] }], total: 2, page: 1, page_size: 20, pages: 1 })
+    const wrapper = mountView()
+    try {
+      await flushPromises()
+      expect(listAccounts.mock.calls[0][2]).toMatchObject({ search: 'A6 S104', group: '2', platform: '', status: '' })
+      expect(wrapper.get('[data-account-name="A6 S104"]').text()).toContain('#42')
+      expect(wrapper.get('[data-account-name="A6 S1040"]').text()).not.toContain('#99')
+    } finally {
+      wrapper.unmount()
+      window.history.replaceState({}, '', '/')
+    }
+  })
+
   it('loads proxies with account counts and passes them to create and edit modals', async () => {
     const proxies = [
       { id: 1, name: 'Unused proxy', account_count: 0 },

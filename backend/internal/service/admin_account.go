@@ -597,6 +597,18 @@ func (s *adminServiceImpl) UpdateAccount(ctx context.Context, id int64, input *U
 	if err != nil {
 		return nil, err
 	}
+	// A note edit must not overwrite a quota settlement or health update made
+	// after the admin loaded this account.
+	if input.Notes != nil && reflect.DeepEqual(*input, UpdateAccountInput{Notes: input.Notes}) {
+		if writer, ok := s.accountRepo.(interface {
+			UpdateNotes(context.Context, int64, *string) error
+		}); ok {
+			if err := writer.UpdateNotes(ctx, id, normalizeAccountNotes(input.Notes)); err != nil {
+				return nil, err
+			}
+			return s.accountRepo.GetByID(ctx, id)
+		}
+	}
 	if account.Platform == PlatformTypeSafe && input.Type != "" && input.Type != AccountTypeAPIKey {
 		return nil, errors.New("typesafe accounts only support apikey credentials")
 	}

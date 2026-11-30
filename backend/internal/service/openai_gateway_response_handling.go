@@ -545,6 +545,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 				suppressCurrentEvent = true
 			}
 			observer.ObserveOpenAI(dataBytes, eventType)
+			if eventType == "response.created" || eventType == "response.completed" || eventType == "response.done" {
+				observeA6Conversation(ctx, dataBytes)
+			}
 			// 初始上游 data 的 type 只解析一次：原始值保持终止事件的精确匹配，规范化值供后续分支复用。
 			if openAIStreamEventIsTerminalWithType(data, eventType) {
 				sawTerminalEvent = true
@@ -1533,6 +1536,16 @@ func (s *OpenAIGatewayService) ValidateOpenAIHTTPResponseOwner(
 	if s == nil || strings.TrimSpace(responseID) == "" || userID <= 0 || apiKeyID <= 0 {
 		return false, nil
 	}
+	if route := a6RouteFromContext(ctx); route != nil {
+		if route.groupID != groupID || route.userID != userID || route.apiKeyID != apiKeyID {
+			return false, nil
+		}
+		_, _, err := s.a6Prior(ctx, route, responseID)
+		if errors.Is(err, errA6Continuity) {
+			return false, nil
+		}
+		return err == nil, err
+	}
 	ownerUserID, ownerAPIKeyID, found, err := s.getOpenAIWSStateStore().GetHTTPResponseOwner(ctx, groupID, responseID)
 	if err != nil || !found {
 		return false, err
@@ -1560,6 +1573,7 @@ func (s *OpenAIGatewayService) bindHTTPResponseAccount(ctx context.Context, c *g
 	if s == nil || account == nil || account.ID <= 0 {
 		return
 	}
+	rememberA6Response(ctx, strings.TrimSpace(responseID))
 	responseID = strings.TrimSpace(responseID)
 	if responseID == "" {
 		return
@@ -1797,6 +1811,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		c.Data(resp.StatusCode, contentType, body)
 	}
 
+	observeA6Conversation(c.Request.Context(), body)
 	return &openaiNonStreamingResult{
 		OpenAIUsage:      usage,
 		usage:            usage,
@@ -1912,6 +1927,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		c.Data(resp.StatusCode, contentType, body)
 	}
 
+	observeA6Conversation(c.Request.Context(), body)
 	return &openaiNonStreamingResult{
 		OpenAIUsage:      usage,
 		usage:            usage,

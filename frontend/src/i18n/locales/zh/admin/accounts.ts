@@ -1,5 +1,12 @@
 export default {
     accounts: {
+      a6Allocation: {
+        draining: '仅续接已有会话', retained: '沿用已提交方案',
+        nominal: '常态首派', configured: '配置份额', primary: '主用', standby: '备用',
+        pending: '待首次提交', excluded: '本期未选', halted: '暂停首派', unknown: '待配置',
+        committed: '渠道已提交', candidate: '候选版本', expired: '版本已到期',
+        quota: '原生额度（美元，已用 / 上限）', unlimited: '未设上限', total: '总', daily: '日', weekly: '周'
+      },
       title: '账号管理',
       description: '管理 AI 平台账号和 Cookie',
       createAccount: '添加账号',

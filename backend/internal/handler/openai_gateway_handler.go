@@ -390,6 +390,7 @@ func NewOpenAIGatewayHandler(
 // Responses handles OpenAI Responses API endpoint
 // POST /openai/v1/responses
 func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
+	c.Request = c.Request.WithContext(service.WithA6ResponsesAttempt(c.Request.Context()))
 	// 局部兜底：确保该 handler 内部任何 panic 都不会击穿到进程级。
 	streamStarted := false
 	defer h.recoverResponsesPanic(c, &streamStarted)
@@ -546,10 +547,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		)
 		if ownershipErr != nil {
 			reqLog.Warn("openai.previous_response_owner_lookup_failed", zap.Error(ownershipErr))
+			if service.HasA6AccountRoute(c.Request.Context()) {
+				h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Native continuation lookup is unavailable.")
+				return
+			}
 		}
 		if !owned {
 			reqLog.Warn("openai.request_validation_failed", zap.String("reason", "previous_response_owner_mismatch"))
-			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "previous_response_id is not available for this user")
+			status := http.StatusBadRequest
+			if service.HasA6AccountRoute(c.Request.Context()) {
+				status = http.StatusConflict
+			}
+			h.errorResponse(c, status, "invalid_request_error", "previous_response_id is not available for this user")
 			return
 		}
 	}
@@ -684,6 +693,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// token 计费部分仍受利润门保护，独立图片/视频端点才在门外。
 	pricingCtx, pricingAt := h.gatewayService.WithOpenAIRequestPricingContext(c.Request.Context(), apiKey.GroupID)
 	c.Request = c.Request.WithContext(pricingCtx)
+	if status, err := h.gatewayService.PrepareA6NativeRoute(c.Request.Context(), c, reqModel, sessionHashBody); err != nil {
+		h.handleStreamingAwareError(c, status, "native_route_error", err.Error(), streamStarted)
+		return
+	}
 
 	for {
 		// Streaming Forward intentionally detaches the upstream request so usage can
@@ -807,6 +820,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 
+		if service.HasA6AccountRoute(c.Request.Context()) {
+			var admitted bool
+			account, admitted = h.gatewayService.RefreshA6AccountForForward(c.Request.Context(), account)
+			if !admitted {
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "The selected native account is unavailable.", streamStarted)
+				return
+			}
+		}
+
 		// Forward request
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		forwardStart := time.Now()
@@ -825,6 +850,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}()
 			return h.gatewayService.Forward(c.Request.Context(), c, account, attemptBody)
 		}()
+		service.ObserveA6NativeAuditUsage(c.Request.Context(), result)
 		if h.handleForwardRequestBodyMemoryOverload(c, err, streamStarted) {
 			return
 		}
@@ -936,7 +962,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, forwardModel, requireCompact, nil), false, nil, err)
 					}
-					if !failoverErr.ShouldRetryNextAccount() {
+					if service.HasA6AccountRoute(c.Request.Context()) || service.A6ResponsesAttemptSpent(c.Request.Context()) || !failoverErr.ShouldRetryNextAccount() {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
 						return
 					}

@@ -1,5 +1,12 @@
 export default {
     accounts: {
+      a6Allocation: {
+        draining: 'Existing conversations only', retained: 'Using last committed allocation',
+        nominal: 'Nominal first dispatch', configured: 'Configured share', primary: 'Primary', standby: 'Standby',
+        pending: 'Awaiting first commit', excluded: 'Excluded', halted: 'Dispatch paused', unknown: 'Unconfigured',
+        committed: 'Channel committed', candidate: 'Candidate revision', expired: 'Revision expired',
+        quota: 'Native quota (USD, used / limit)', unlimited: 'No limit', total: 'Total', daily: 'Day', weekly: 'Week'
+      },
       title: 'Account Management',
       description: 'Manage AI platform accounts and credentials',
       createAccount: 'Create Account',

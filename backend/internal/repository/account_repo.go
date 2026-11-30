@@ -446,6 +446,26 @@ func (r *accountRepository) ListCRSAccountIDs(ctx context.Context) (map[string]i
 	return result, nil
 }
 
+func (r *accountRepository) UpdateNotes(ctx context.Context, id int64, notes *string) error {
+	if scoped := r.accountTransactionScope(ctx); scoped != r {
+		return scoped.UpdateNotes(ctx, id, notes)
+	}
+	result, err := r.sql.ExecContext(ctx,
+		"UPDATE accounts SET notes = $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL",
+		notes, id)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count == 0 {
+		return service.ErrAccountNotFound
+	}
+	return nil
+}
+
 func (r *accountRepository) Update(ctx context.Context, account *service.Account) error {
 	if scoped := r.accountTransactionScope(ctx); scoped != r {
 		return scoped.Update(ctx, account)

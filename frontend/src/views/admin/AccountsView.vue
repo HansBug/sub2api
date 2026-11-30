@@ -243,6 +243,7 @@
                   </template>
                 </HelpTooltip>
                 <span v-else class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+                <span v-if="a6Search && params.search === a6Search.search && row.name === a6Search.search && (!a6Search.group || row.group_ids?.includes(Number(a6Search.group)))" class="font-mono text-xs text-gray-600 dark:text-gray-300">#{{ row.id }}</span>
                 <button
                   v-if="row.type === 'apikey' || (row.platform === 'antigravity' && row.type === 'upstream')"
                   type="button"
@@ -255,6 +256,7 @@
                   <Icon name="refresh" size="xs" :class="{ 'animate-spin': syncingUpstreamGroup.has(row.id) }" />
                 </button>
               </div>
+              <A6AllocationCell v-if="isA6Managed(row)" :account="row" :channel="a6Channels.get(row.group_ids?.[0])" :now="upstreamBillingNow" />
               <span
                 v-if="accountDisplayEmail(row)"
                 class="text-xs text-gray-500 dark:text-gray-400 truncate max-w-[200px]"
@@ -533,6 +535,9 @@ import AccountStatsModal from '@/components/admin/account/AccountStatsModal.vue'
 import ScheduledTestsPanel from '@/components/admin/account/ScheduledTestsPanel.vue'
 import type { SelectOption } from '@/components/common/Select.vue'
 import AccountStatusIndicator from '@/components/account/AccountStatusIndicator.vue'
+import A6AllocationCell from '@/components/account/A6AllocationCell.vue'
+import { a6SearchFilters, isA6Managed } from '@/utils/a6AccountAllocation'
+import type { Channel } from '@/api/admin/channels'
 import AccountUsageCell from '@/components/account/AccountUsageCell.vue'
 import AccountTodayStatsCell from '@/components/account/AccountTodayStatsCell.vue'
 import AccountGroupsCell from '@/components/account/AccountGroupsCell.vue'
@@ -1142,6 +1147,7 @@ const syncAccountListDerivedParams = () => {
   requestParams.include_scheduler_score = shouldIncludeSchedulerScore() ? '1' : '0'
 }
 
+const a6Search = a6SearchFilters(window.location.search)
 const {
   items: accounts,
   loading,
@@ -1155,17 +1161,41 @@ const {
 } = useTableLoader<AccountListItem, any>({
   fetchFn: adminAPI.accounts.list,
   initialParams: {
-    ...loadInitialAccountFilterValues(),
+    ...(a6Search ? { platform: '', status: '' } : loadInitialAccountFilterValues()),
     type: '',
     privacy_mode: '',
-    group: '',
-    search: '',
+    group: a6Search?.group ?? '',
+    search: a6Search?.search ?? '',
     lite: '1',
     include_scheduler_score: shouldIncludeSchedulerScore() ? '1' : '0',
     sort_by: sortState.sort_by,
     sort_order: sortState.sort_order
   }
 })
+
+const a6Channels = ref(new Map<number, Channel>())
+const a6RowVersions = computed(() => accounts.value.filter(isA6Managed).map(a =>
+  [a.id, a.group_ids?.[0], (a.extra?.a6_dispatch as { revision?: unknown } | undefined)?.revision].join('/')
+).join(','))
+watch([a6RowVersions, () => Math.floor(upstreamBillingNow.value / 30000)], async ([rows], _, onCleanup) => {
+  if (!rows) { a6Channels.value = new Map(); return }
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  const groups = new Set(accounts.value.filter(isA6Managed).flatMap(a => a.group_ids ?? []))
+  const found = new Map<number, Channel>()
+  try {
+    for (let page = 1; found.size < groups.size; page++) {
+      const data = await adminAPI.channels.list(page, 100, { status: 'active', sort_by: 'id', sort_order: 'asc' }, { signal: request.signal })
+      for (const channel of data.items) {
+        for (const id of channel.group_ids) if (groups.has(id)) found.set(id, channel)
+      }
+      if (data.items.length === 0 || page * 100 >= data.total) break
+    }
+    if (!request.signal.aborted) a6Channels.value = found
+  } catch {
+    if (!request.signal.aborted) a6Channels.value = new Map()
+  }
+}, { immediate: true })
 
 const {
   selectedSet,
